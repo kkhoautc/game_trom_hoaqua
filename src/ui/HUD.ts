@@ -1,0 +1,1189 @@
+import type {
+  CropType,
+  DangerStatus,
+  DeathDropSummary,
+  DetectionReason,
+  DogSnapshot,
+  EngineStats,
+  FieldPatch,
+  GameStateSnapshot,
+  HidingBush,
+  NPCSnapshot,
+  PlayerTelemetry,
+} from '../types';
+import { CROP_CONFIGS } from '../game/GameState';
+import { NPCManager } from '../game/NPCManager';
+
+export function formatDetectionReason(reason: DetectionReason): string {
+  switch (reason) {
+    case 'beam_crossed':
+      return 'TIA ĐÈN PIN CHẠM ĐÈN BẢO VỆ!';
+    case 'flashlight_hit':
+      return 'BẠN ĐÃ SOI ĐÈN VÀO BẢO VỆ!';
+    case 'harvest_noise':
+      return 'BẢO VỆ NGHE THẤY TIẾNG HÁI!';
+    case 'dog_bush_alert':
+      return 'CHÓ ĐÁNH HƠI THẤY BẠN TRONG BỤI CÂY!';
+    case 'dog_alert':
+      return 'CHÓ BẢO VỆ ĐÁNH HƠI THẤY BẠN!';
+    case 'seen':
+      return 'BỊ SOI THẤY!';
+    default:
+      return 'BỊ PHÁT HIỆN!';
+  }
+}
+
+export interface HUDCallbacks {
+  onToggleMute?: () => boolean;
+  onOpenShop?: () => void;
+  onStartGame?: () => void;
+  onEquipWeapon?: (weapon: 'knife' | 'stick') => void;
+  onTriggerAttack?: () => void;
+}
+
+export class HUD {
+  private readonly root: HTMLElement;
+  private readonly callbacks: HUDCallbacks;
+
+  private readonly startOverlayEl: HTMLElement;
+  private readonly damageFlashEl: HTMLElement;
+  private readonly bushVignetteEl: HTMLElement;
+  private readonly bushBannerEl: HTMLElement;
+  private readonly zoneDotEl: HTMLElement;
+  private readonly zoneNameEl: HTMLElement;
+  private readonly zoneSubEl: HTMLElement;
+  private readonly safePillEl: HTMLElement;
+
+  private readonly moneyTextEl: HTMLElement;
+  private readonly backpackCountEl: HTMLElement;
+  private readonly backpackBarEl: HTMLElement;
+  private readonly invCornEl: HTMLElement;
+  private readonly invCaneEl: HTMLElement;
+  private readonly invDurianEl: HTMLElement;
+  private readonly toolKnifeBadgeEl: HTMLElement;
+  private readonly toolStickBadgeEl: HTMLElement;
+
+  private readonly dangerBannerEl: HTMLElement;
+  private readonly dangerTextEl: HTMLElement;
+  private readonly barkBadgeEl: HTMLElement;
+  private readonly barkReasonTextEl: HTMLElement;
+  private readonly shopBlockedBannerEl: HTMLElement;
+  private readonly shopBlockedTextEl: HTMLElement;
+
+  private readonly safeCompassEl: HTMLElement;
+  private readonly safeArrowEl: HTMLElement;
+  private readonly safeDistEl: HTMLElement;
+  private readonly safeCompassLabelEl: HTMLElement;
+
+  private readonly minimapCanvas: HTMLCanvasElement;
+  private readonly minimapCtx: CanvasRenderingContext2D;
+  private staticMinimapCanvas: HTMLCanvasElement | null = null;
+  private readonly muteBtnEl: HTMLButtonElement;
+  private readonly flashlightBadgeEl: HTMLElement;
+
+  private readonly statFpsEl: HTMLElement;
+  private readonly statCallsEl: HTMLElement;
+  private readonly statGuardsEl: HTMLElement;
+  private readonly statPosEl: HTMLElement;
+
+  private readonly harvestBoxEl: HTMLElement;
+  private readonly harvestTitleEl: HTMLElement;
+  private readonly harvestSubEl: HTMLElement;
+  private readonly harvestBarWrapEl: HTMLElement;
+  private readonly harvestBarEl: HTMLElement;
+
+  private readonly shopPromptEl: HTMLElement;
+  private readonly shopPromptTitleEl: HTMLElement;
+  private readonly shopPromptSubEl: HTMLElement;
+  private readonly shopOpenBtnEl: HTMLButtonElement;
+
+  private readonly weaponBarEl: HTMLElement;
+  private readonly slotKnifeBtnEl: HTMLButtonElement;
+  private readonly slotStickBtnEl: HTMLButtonElement;
+  private readonly attackBtnEl: HTMLButtonElement;
+
+  private readonly hpBarEl: HTMLElement;
+  private readonly hpTextEl: HTMLElement;
+  private readonly staminaBarEl: HTMLElement;
+  private readonly staminaTextEl: HTMLElement;
+  private readonly sprintBadgeEl: HTMLElement;
+  private readonly exhaustedBadgeEl: HTMLElement;
+
+  private readonly crosshairEl: HTMLElement;
+  private readonly mouseHintEl: HTMLElement;
+  private readonly toastStackEl: HTMLElement;
+  private readonly deathBannerEl: HTMLElement;
+  private readonly deathDetailEl: HTMLElement;
+
+  private lastZoneId = '';
+  private lastPointerLocked: boolean | null = null;
+  private damageFlashTimer = 0;
+  private deathBannerTimer = 0;
+  private barkFlashTimer = 0;
+  private shopBlockedTimer = 0;
+
+  // Minimap coordinate mapping dynamically synced to 4x4 wilderness (-78..78m)
+  private readonly mapSize = 176;
+  private worldMinX = -78;
+  private worldMaxX = 78;
+  private worldMinZ = -78;
+  private worldMaxZ = 78;
+
+  constructor(root: HTMLElement, callbacks: HUDCallbacks = {}, initialMuted = false) {
+    this.root = root;
+    this.callbacks = callbacks;
+    this.root.innerHTML = this.buildTemplate();
+
+    this.startOverlayEl = document.getElementById('start-screen-overlay')!;
+    const startBtn = document.getElementById('btn-start-game') as HTMLButtonElement;
+    startBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      this.hideStartScreen();
+      this.callbacks.onStartGame?.();
+    });
+
+    this.damageFlashEl = document.getElementById('hud-damage-flash')!;
+    this.bushVignetteEl = document.getElementById('hud-bush-vignette')!;
+    this.bushBannerEl = document.getElementById('hud-bush-banner')!;
+    this.zoneDotEl = document.getElementById('hud-zone-dot')!;
+    this.zoneNameEl = document.getElementById('hud-zone-name')!;
+    this.zoneSubEl = document.getElementById('hud-zone-sub')!;
+    this.safePillEl = document.getElementById('hud-safe-pill')!;
+
+    this.moneyTextEl = document.getElementById('hud-money')!;
+    this.backpackCountEl = document.getElementById('hud-backpack-count')!;
+    this.backpackBarEl = document.getElementById('hud-backpack-bar')!;
+    this.invCornEl = document.getElementById('hud-inv-corn')!;
+    this.invCaneEl = document.getElementById('hud-inv-cane')!;
+    this.invDurianEl = document.getElementById('hud-inv-durian')!;
+    this.toolKnifeBadgeEl = document.getElementById('hud-tool-knife')!;
+    this.toolStickBadgeEl = document.getElementById('hud-tool-stick')!;
+
+    this.dangerBannerEl = document.getElementById('hud-danger-banner')!;
+    this.dangerTextEl = document.getElementById('hud-danger-text')!;
+    this.barkBadgeEl = document.getElementById('hud-bark-badge')!;
+    this.barkReasonTextEl = document.getElementById('hud-bark-reason-text')!;
+    this.shopBlockedBannerEl = document.getElementById('hud-shop-blocked-banner')!;
+    this.shopBlockedTextEl = document.getElementById('hud-shop-blocked-text')!;
+
+    this.safeCompassEl = document.getElementById('hud-safe-compass')!;
+    this.safeArrowEl = document.getElementById('hud-safe-arrow')!;
+    this.safeDistEl = document.getElementById('hud-safe-dist')!;
+    this.safeCompassLabelEl = document.getElementById('hud-safe-compass-label')!;
+
+    this.minimapCanvas = document.getElementById('hud-minimap-canvas') as HTMLCanvasElement;
+    // Render 2D minimap at native 1x resolution (4x fewer canvas pixels per redraw)
+    this.minimapCanvas.width = this.mapSize;
+    this.minimapCanvas.height = this.mapSize;
+    this.minimapCtx = this.minimapCanvas.getContext('2d')!;
+
+    this.muteBtnEl = document.getElementById('hud-mute-btn') as HTMLButtonElement;
+    this.flashlightBadgeEl = document.getElementById('hud-flashlight-badge')!;
+    this.setMutedVisual(initialMuted);
+    this.muteBtnEl.addEventListener('click', (e) => {
+      e.stopPropagation();
+      if (this.callbacks.onToggleMute) {
+        const nowMuted = this.callbacks.onToggleMute();
+        this.setMutedVisual(nowMuted);
+      }
+    });
+
+    this.statFpsEl = document.getElementById('hud-stat-fps')!;
+    this.statCallsEl = document.getElementById('hud-stat-calls')!;
+    this.statGuardsEl = document.getElementById('hud-stat-guards')!;
+    this.statPosEl = document.getElementById('hud-stat-pos')!;
+
+    this.harvestBoxEl = document.getElementById('hud-harvest-box')!;
+    this.harvestTitleEl = document.getElementById('hud-harvest-title')!;
+    this.harvestSubEl = document.getElementById('hud-harvest-sub')!;
+    this.harvestBarWrapEl = document.getElementById('hud-harvest-bar-wrap')!;
+    this.harvestBarEl = document.getElementById('hud-harvest-bar')!;
+
+    this.shopPromptEl = document.getElementById('hud-shop-prompt')!;
+    this.shopPromptTitleEl = document.getElementById('hud-shop-prompt-title')!;
+    this.shopPromptSubEl = document.getElementById('hud-shop-prompt-sub')!;
+    this.shopOpenBtnEl = document.getElementById('hud-open-shop-btn') as HTMLButtonElement;
+    this.shopOpenBtnEl.addEventListener('click', (e) => {
+      e.stopPropagation();
+      this.callbacks.onOpenShop?.();
+    });
+
+    this.weaponBarEl = document.getElementById('hud-weapon-bar')!;
+    this.slotKnifeBtnEl = document.getElementById('hud-slot-knife') as HTMLButtonElement;
+    this.slotStickBtnEl = document.getElementById('hud-slot-stick') as HTMLButtonElement;
+    this.attackBtnEl = document.getElementById('hud-attack-btn') as HTMLButtonElement;
+
+    this.slotKnifeBtnEl.addEventListener('click', (e) => {
+      e.stopPropagation();
+      this.callbacks.onEquipWeapon?.('knife');
+    });
+    this.slotStickBtnEl.addEventListener('click', (e) => {
+      e.stopPropagation();
+      this.callbacks.onEquipWeapon?.('stick');
+    });
+    this.attackBtnEl.addEventListener('click', (e) => {
+      e.stopPropagation();
+      this.callbacks.onTriggerAttack?.();
+    });
+
+    this.hpBarEl = document.getElementById('hud-hp-bar')!;
+    this.hpTextEl = document.getElementById('hud-hp-text')!;
+    this.staminaBarEl = document.getElementById('hud-stamina-bar')!;
+    this.staminaTextEl = document.getElementById('hud-stamina-text')!;
+    this.sprintBadgeEl = document.getElementById('hud-sprint-badge')!;
+    this.exhaustedBadgeEl = document.getElementById('hud-exhausted-badge')!;
+
+    this.crosshairEl = document.getElementById('hud-crosshair')!;
+    this.mouseHintEl = document.getElementById('hud-mouse-hint')!;
+    this.toastStackEl = document.getElementById('hud-toast-stack')!;
+    this.deathBannerEl = document.getElementById('hud-death-banner')!;
+    this.deathDetailEl = document.getElementById('hud-death-detail')!;
+  }
+
+  public hideStartScreen(): void {
+    this.startOverlayEl.classList.add('hidden');
+  }
+
+  private buildTemplate(): string {
+    return `
+      <!-- Atmospheric Night Start Screen Overlay -->
+      <div
+        id="start-screen-overlay"
+        class="pointer-events-auto fixed inset-0 z-50 flex items-center justify-center bg-[#020408]/92 p-4"
+      >
+        <div class="w-full max-w-lg rounded-3xl bg-[#111524]/95 border border-amber-400/25 shadow-[0_25px_90px_rgba(0,0,0,0.85)] p-7 text-center">
+          <div class="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-amber-400/15 border border-amber-300/35 text-amber-200 text-xs font-bold tracking-wider uppercase mb-3">
+            🌙 Chế độ Trộm Đêm 3D
+          </div>
+          <h1 class="text-2xl sm:text-3xl font-black tracking-tight text-white">
+            ĐẠO CHÍCH NÔNG SẢN
+          </h1>
+          <p class="text-xs sm:text-sm text-white/70 mt-2 leading-relaxed">
+            Bản đồ <strong class="text-amber-200">4×4 (16 ruộng đan xen)</strong> rộng lớn giữa đêm tối. Bạn xuất hiện ngẫu nhiên trong rừng Ngô cùng <strong class="text-emerald-300">Người Thu Mua (Khu An Toàn)</strong>.
+          </p>
+
+          <div class="mt-4 text-left space-y-2 rounded-2xl bg-black/35 border border-white/10 p-4 text-xs text-white/80">
+            <div class="flex items-start gap-2">
+              <span>🌽</span>
+              <span><strong>Lộ trình:</strong> Trộm <strong>Ngô</strong> → bán cho <strong class="text-emerald-300">Người Thu Mua</strong> → mua <strong class="text-amber-300">Dao ($60)</strong> trộm Mía → mua <strong class="text-amber-300">Gậy ($180)</strong> trộm Sầu Riêng.</span>
+            </div>
+            <div class="flex items-start gap-2">
+              <span>🌿</span>
+              <span><strong>24 Bảo vệ & Bụi to ẩn nấp:</strong> <strong class="text-yellow-300">16 Chủ ruộng (Áo Vàng)</strong> trông 1.5× ruộng nhà + <strong class="text-sky-300">8 Tuần tra (Áo Xanh)</strong> đi tuần <strong>4 ruộng hình vuông (2×2)</strong>. Chui vào bụi to rìa ruộng để né người (nhưng <strong class="text-rose-300">không né được Chó</strong>)!</span>
+            </div>
+            <div class="flex items-start gap-2">
+              <span>🐕</span>
+              <span><strong>Chó tốc độ gấp 2× & Vũ khí [1/2]:</strong> Chó bảo vệ chạy rất nhanh! Dùng <kbd class="px-1 rounded bg-white/15 text-amber-200">1</kbd>/<kbd class="px-1 rounded bg-white/15 text-emerald-200">2</kbd> đổi Dao/Gậy và <kbd class="px-1 rounded bg-white/15 text-rose-200">Q</kbd> / Click để <strong>đánh choáng Chó (3.5–4.5s) hoặc Bảo vệ (5s)</strong>!</span>
+            </div>
+            <div class="flex items-start gap-2">
+              <span>🦘</span>
+              <span><strong>Điều khiển:</strong> <kbd class="px-1 rounded bg-white/15 text-amber-200">WASD</kbd> đi · <kbd class="px-1 rounded bg-white/15 text-amber-200">Shift</kbd> chạy · <kbd class="px-1 rounded bg-white/15 text-sky-300">Space</kbd> nhảy rào · <kbd class="px-1 rounded bg-white/15 text-yellow-200">F</kbd> đèn pin 36m · <kbd class="px-1 rounded bg-white/15 text-emerald-300">E</kbd> hái/shop.</span>
+            </div>
+          </div>
+
+          <button
+            type="button"
+            id="btn-start-game"
+            class="mt-6 w-full py-3.5 rounded-2xl bg-gradient-to-r from-amber-400 via-yellow-300 to-emerald-400 hover:brightness-110 text-[#0c0e18] font-black text-base tracking-wider uppercase shadow-[0_0_30px_rgba(251,191,36,0.35)] cursor-pointer transition"
+          >
+            BẮT ĐẦU CHƠI
+          </button>
+        </div>
+      </div>
+
+      <!-- Full-screen Red Damage Flash Overlay -->
+      <div
+        id="hud-damage-flash"
+        class="pointer-events-none fixed inset-0 opacity-0 transition-opacity duration-200"
+        style="background: radial-gradient(circle at center, rgba(220,38,38,0.06) 30%, rgba(220,38,38,0.68) 100%);"
+      ></div>
+
+      <!-- Subtle Emerald Leafy Vignette when concealed inside a Large Hiding Bush -->
+      <div
+        id="hud-bush-vignette"
+        class="pointer-events-none fixed inset-0 opacity-0 transition-opacity duration-200"
+        style="background: radial-gradient(circle at center, rgba(16,185,129,0.0) 52%, rgba(6,78,59,0.52) 100%);"
+      ></div>
+
+      <!-- Top-Left: Zone + Money, Backpack & Unlocked Tools -->
+      <div class="fixed top-4 left-4 flex flex-col gap-2.5 max-w-[295px]">
+        <!-- Zone Card -->
+        <div class="bg-[#161224]/82 border border-white/15 rounded-2xl px-4 py-2.5 shadow-xl">
+          <div class="flex items-center justify-between gap-2">
+            <div class="flex items-center gap-2 min-w-0">
+              <span id="hud-zone-dot" class="w-2.5 h-2.5 rounded-full bg-yellow-400 shrink-0 shadow-[0_0_10px_#f7c934]"></span>
+              <span id="hud-zone-name" class="font-bold text-sm tracking-wide text-amber-100 truncate">Rừng Ngô</span>
+            </div>
+            <span id="hud-safe-pill" class="hidden px-2 py-0.5 text-[10px] font-bold uppercase rounded-full bg-emerald-500/20 text-emerald-300 border border-emerald-400/40 shrink-0">Safe</span>
+          </div>
+          <p id="hud-zone-sub" class="text-[11px] text-white/65 mt-0.5 pl-4 truncate">Hái tay trực tiếp • Bắp ngô vàng ($15)</p>
+        </div>
+
+        <!-- Money, Backpack & Tools Card -->
+        <div class="bg-[#161224]/82 border border-white/15 rounded-2xl px-4 py-3 shadow-xl">
+          <div class="flex items-center justify-between gap-3">
+            <div class="flex items-center gap-1.5">
+              <span class="inline-flex items-center justify-center w-6 h-6 rounded-lg bg-amber-400/20 text-amber-300 font-bold text-xs border border-amber-300/30">$</span>
+              <div>
+                <div class="text-[10px] uppercase tracking-wider text-white/55 leading-none">Tiền</div>
+                <div id="hud-money" class="font-mono font-bold text-base text-amber-300 leading-tight">$0</div>
+              </div>
+            </div>
+
+            <div class="text-right">
+              <div class="text-[10px] uppercase tracking-wider text-white/55 leading-none">Balo</div>
+              <div id="hud-backpack-count" class="font-mono font-bold text-sm text-white leading-tight">0 / 12</div>
+            </div>
+          </div>
+
+          <div class="w-full h-1.5 rounded-full bg-white/10 overflow-hidden mt-2">
+            <div id="hud-backpack-bar" class="h-full rounded-full bg-gradient-to-r from-amber-400 to-lime-400 transition-[width] duration-150" style="width: 0%"></div>
+          </div>
+
+          <div class="mt-2 pt-2 border-t border-white/10 flex items-center justify-between text-[11px] text-white/80">
+            <span class="flex items-center gap-1"><span class="w-2 h-2 rounded-full bg-yellow-400"></span>Ngô: <strong id="hud-inv-corn" class="font-mono text-white">0</strong></span>
+            <span class="flex items-center gap-1"><span class="w-2 h-2 rounded-full bg-lime-400"></span>Mía: <strong id="hud-inv-cane" class="font-mono text-white">0</strong></span>
+            <span class="flex items-center gap-1"><span class="w-2 h-2 rounded-full bg-emerald-400"></span>Sầu: <strong id="hud-inv-durian" class="font-mono text-white">0</strong></span>
+          </div>
+
+          <!-- Tool Unlock Status Row -->
+          <div class="mt-2 pt-2 border-t border-white/10 flex items-center justify-between gap-2 text-[10px]">
+            <span id="hud-tool-knife" class="px-2 py-0.5 rounded-md bg-white/5 border border-white/10 text-white/50 font-semibold">🔪 Dao (Mía): 🔒</span>
+            <span id="hud-tool-stick" class="px-2 py-0.5 rounded-md bg-white/5 border border-white/10 text-white/50 font-semibold">🪵 Gậy (Sầu): 🔒</span>
+          </div>
+        </div>
+      </div>
+
+      <!-- Top-Center Stack: Dog Bark Alert, Detection Reason Banner, Shop Blocked & Buyer Compass -->
+      <div class="fixed top-4 left-1/2 -translate-x-1/2 flex flex-col items-center gap-2 pointer-events-none">
+        <div
+          id="hud-bark-badge"
+          class="hidden bg-orange-950/92 border border-amber-400/75 rounded-full px-4 py-1.5 shadow-[0_0_25px_rgba(251,146,60,0.55)] flex items-center gap-2 animate-bounce"
+        >
+          <span class="text-sm leading-none">🐕</span>
+          <span id="hud-bark-reason-text" class="text-xs font-extrabold tracking-wider uppercase text-amber-200 whitespace-nowrap">GÂU! GÂU! GÂU!</span>
+        </div>
+
+        <div
+          id="hud-danger-banner"
+          class="hidden bg-rose-950/92 border border-rose-400/75 rounded-full px-4 py-1.5 shadow-[0_0_25px_rgba(244,63,94,0.55)] flex items-center gap-2 animate-pulse"
+        >
+          <span class="w-2.5 h-2.5 rounded-full bg-rose-400 shadow-[0_0_10px_#fb7185]"></span>
+          <span id="hud-danger-text" class="text-xs font-extrabold tracking-wider uppercase text-rose-100 whitespace-nowrap">BỊ SOI THẤY!</span>
+        </div>
+
+        <div
+          id="hud-shop-blocked-banner"
+          class="hidden bg-red-950/95 border-2 border-red-500 rounded-2xl px-5 py-2.5 shadow-[0_0_28px_rgba(239,68,68,0.65)] flex items-center gap-2.5"
+        >
+          <span class="text-sm leading-none">🚫</span>
+          <span id="hud-shop-blocked-text" class="text-xs font-extrabold tracking-wide text-red-200 whitespace-nowrap">Hãy chạy cắt đuôi bảo vệ!</span>
+        </div>
+
+        <div
+          id="hud-bush-banner"
+          class="hidden bg-emerald-950/90 border border-emerald-400/65 rounded-full px-4 py-1.5 shadow-[0_0_20px_rgba(16,185,129,0.45)] flex items-center gap-2"
+        >
+          <span class="text-sm leading-none">🌿</span>
+          <span class="text-[11px] font-extrabold tracking-wide text-emerald-200 whitespace-nowrap">ĐANG ẨN NẤP BỤI TO • Né được Bảo vệ (Chó vẫn đánh hơi thấy!)</span>
+        </div>
+
+        <!-- Directional Compass Arrow pointing toward Random Safe Buyer NPC -->
+        <div
+          id="hud-safe-compass"
+          class="hidden bg-[#161224]/82 border border-emerald-400/40 rounded-full px-3.5 py-1.5 shadow-lg flex items-center gap-2"
+        >
+          <span
+            id="hud-safe-arrow"
+            class="inline-flex items-center justify-center w-5 h-5 rounded-full bg-emerald-400/20 text-emerald-300 font-bold text-xs transition-transform duration-75"
+            style="transform: rotate(0deg)"
+          >▲</span>
+          <span id="hud-safe-compass-label" class="text-[11px] font-semibold text-emerald-200 whitespace-nowrap">Người Thu Mua (An toàn)</span>
+          <span id="hud-safe-dist" class="font-mono text-[11px] font-bold text-white/90">0m</span>
+        </div>
+      </div>
+
+      <!-- Top-Right: Dynamic 4x4 Interwoven 2D Minimap + Compact Stats & Controls -->
+      <div class="fixed top-4 right-4 flex flex-col items-end gap-2">
+        <div class="relative bg-[#161224]/85 border border-white/20 rounded-2xl p-2 shadow-2xl">
+          <div class="relative rounded-xl overflow-hidden border border-white/10">
+            <canvas
+              id="hud-minimap-canvas"
+              style="width: 176px; height: 176px;"
+              class="block"
+            ></canvas>
+            <span class="absolute top-1 left-1/2 -translate-x-1/2 text-[9px] font-extrabold text-amber-200/80 tracking-widest bg-black/45 px-1.5 rounded">BẮC</span>
+          </div>
+        </div>
+
+        <div class="w-[194px] bg-[#161224]/80 border border-white/15 rounded-xl px-3 py-2 shadow-xl text-[11px] font-mono">
+          <div class="flex items-center justify-between gap-2">
+            <span class="text-white/60">FPS <strong id="hud-stat-fps" class="text-emerald-400">60</strong></span>
+            <span class="text-white/55">DC <strong id="hud-stat-calls" class="text-amber-300">0</strong></span>
+          </div>
+          <div class="flex items-center justify-between gap-2 mt-1">
+            <span id="hud-stat-guards" class="text-sky-300 truncate">6 Tuần tra</span>
+            <span id="hud-stat-pos" class="text-white/70">0, 0</span>
+          </div>
+          <div class="mt-2 pt-1.5 border-t border-white/10 flex flex-col gap-1.5">
+            <div
+              id="hud-flashlight-badge"
+              class="w-full flex items-center justify-center gap-1 py-1 px-2 rounded-lg bg-amber-400/20 border border-amber-300/40 text-[11px] font-sans font-bold text-amber-200 whitespace-nowrap"
+            >
+              🔦 Đèn [F]: BẬT 36m
+            </div>
+            <button
+              type="button"
+              id="hud-mute-btn"
+              class="pointer-events-auto w-full flex items-center justify-center gap-1.5 py-1 px-2 rounded-lg bg-white/10 hover:bg-white/20 border border-white/15 text-[11px] font-sans font-semibold text-white/90 cursor-pointer transition"
+              title="Bật / Tắt âm thanh (Phím M)"
+            >
+              🔊 Âm thanh [M]
+            </button>
+          </div>
+        </div>
+      </div>
+
+      <!-- Floating Toasts -->
+      <div id="hud-toast-stack" class="fixed top-[364px] right-4 flex flex-col items-end gap-1.5"></div>
+
+      <!-- Death / Respawn Centered Banner -->
+      <div
+        id="hud-death-banner"
+        class="hidden fixed top-1/3 left-1/2 -translate-x-1/2 -translate-y-1/2 bg-rose-950/92 border border-rose-400/50 rounded-2xl px-6 py-4 shadow-2xl text-center max-w-md"
+      >
+        <div class="text-base font-extrabold tracking-wide text-rose-200 uppercase">BẠN ĐÃ BỊ HẠ GỤC!</div>
+        <div id="hud-death-detail" class="text-xs text-rose-100/90 mt-1.5 leading-relaxed">
+          Rơi mất 50% nông sản trong balo — Hồi sinh bên Người Thu Mua (An toàn) với 100% HP.
+        </div>
+      </div>
+
+      <!-- Center Subtle Crosshair -->
+      <div id="hud-crosshair" class="fixed top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 w-1.5 h-1.5 rounded-full bg-white/80 shadow-[0_0_6px_rgba(0,0,0,0.8)] opacity-0 transition-opacity duration-150"></div>
+
+      <!-- Bottom-Center: Buyer Prompt / Harvest Prompt + HP & Stamina + Controls -->
+      <div class="fixed bottom-4 left-1/2 -translate-x-1/2 flex flex-col items-center gap-2 w-full max-w-2xl px-4">
+        <div
+          id="hud-shop-prompt"
+          class="hidden bg-[#161224]/90 border border-emerald-400/55 rounded-2xl px-4 py-2 shadow-2xl flex items-center justify-between gap-4 min-w-[310px]"
+        >
+          <div>
+            <div id="hud-shop-prompt-title" class="text-xs font-bold text-emerald-300 tracking-wide">[E] / [B] Người Thu Mua (An toàn)</div>
+            <div id="hud-shop-prompt-sub" class="text-[11px] text-white/75">Bán nông sản & Mua Dao / Gậy</div>
+          </div>
+          <button
+            type="button"
+            id="hud-open-shop-btn"
+            class="pointer-events-auto px-3 py-1.5 rounded-xl bg-emerald-400 hover:bg-emerald-300 text-[#14111f] text-xs font-extrabold cursor-pointer transition shrink-0"
+          >
+            Mở Shop
+          </button>
+        </div>
+
+        <div
+          id="hud-harvest-box"
+          class="hidden bg-[#161224]/88 border border-amber-300/40 rounded-2xl px-4 py-2.5 shadow-2xl min-w-[280px] max-w-sm w-full"
+        >
+          <div class="flex items-center justify-between gap-3">
+            <span id="hud-harvest-title" class="text-xs font-bold text-amber-200 tracking-wide">[E] Hái Bắp Ngô</span>
+            <span id="hud-harvest-sub" class="text-[11px] font-mono text-white/75">Bấm / Giữ E</span>
+          </div>
+          <div id="hud-harvest-bar-wrap" class="hidden w-full h-2 rounded-full bg-white/15 overflow-hidden mt-2">
+            <div
+              id="hud-harvest-bar"
+              class="h-full rounded-full bg-gradient-to-r from-amber-400 via-yellow-300 to-emerald-400"
+              style="width: 0%"
+            ></div>
+          </div>
+        </div>
+
+        <!-- Weapon Switch Hotbar (Appears when Knife or Stick is purchased: [1] Dao / [2] Gậy + Attack) -->
+        <div
+          id="hud-weapon-bar"
+          class="hidden pointer-events-auto bg-[#161224]/88 border border-amber-400/35 rounded-2xl px-2.5 py-1.5 shadow-2xl flex items-center gap-2"
+        >
+          <button
+            type="button"
+            id="hud-slot-knife"
+            class="hidden flex items-center gap-1.5 px-3 py-1.5 rounded-xl border text-xs font-bold cursor-pointer transition"
+            title="Trang bị Dao (Phím 1)"
+          >
+            <kbd class="px-1.5 py-0.5 rounded bg-black/40 text-amber-200 font-mono text-[10px]">1</kbd>
+            <span>🔪 Dao</span>
+          </button>
+          <button
+            type="button"
+            id="hud-slot-stick"
+            class="hidden flex items-center gap-1.5 px-3 py-1.5 rounded-xl border text-xs font-bold cursor-pointer transition"
+            title="Trang bị Gậy (Phím 2)"
+          >
+            <kbd class="px-1.5 py-0.5 rounded bg-black/40 text-emerald-200 font-mono text-[10px]">2</kbd>
+            <span>🪵 Gậy</span>
+          </button>
+          <button
+            type="button"
+            id="hud-attack-btn"
+            class="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-rose-500/25 hover:bg-rose-500/40 border border-rose-400/50 text-rose-100 text-xs font-extrabold cursor-pointer transition"
+            title="Vung vũ khí đánh choáng Chó (3.5–4.5s) hoặc Bảo vệ (5s) — Phím Q / Click"
+          >
+            <span>⚔️ Đánh</span>
+            <kbd class="px-1 py-0.5 rounded bg-black/35 text-rose-200 font-mono text-[10px]">Q</kbd>
+          </button>
+        </div>
+
+        <div class="w-full max-w-xl bg-[#161224]/82 border border-white/15 rounded-2xl px-4 py-3 shadow-2xl grid grid-cols-2 gap-4">
+          <div>
+            <div class="flex items-center justify-between text-xs mb-1.5">
+              <span class="font-semibold tracking-wider uppercase text-rose-200/95">Máu (HP)</span>
+              <span id="hud-hp-text" class="font-mono text-white/90">100 / 100</span>
+            </div>
+            <div class="w-full h-2.5 rounded-full bg-white/10 overflow-hidden">
+              <div
+                id="hud-hp-bar"
+                class="h-full rounded-full bg-gradient-to-r from-rose-600 via-rose-500 to-pink-400 transition-[width] duration-150"
+                style="width: 100%"
+              ></div>
+            </div>
+          </div>
+
+          <div>
+            <div class="flex items-center justify-between text-xs mb-1.5">
+              <span class="font-semibold tracking-wider uppercase text-amber-200/95 flex items-center gap-1.5">
+                <span>Thể Lực</span>
+                <span id="hud-sprint-badge" class="hidden px-1.5 py-0.5 text-[9px] rounded bg-amber-400/20 text-amber-300 border border-amber-300/30">CHẠY</span>
+                <span id="hud-exhausted-badge" class="hidden px-1.5 py-0.5 text-[9px] rounded bg-rose-500/25 text-rose-300 border border-rose-400/35">HẾT HƠI</span>
+              </span>
+              <span id="hud-stamina-text" class="font-mono text-white/90">100 / 100</span>
+            </div>
+            <div class="w-full h-2.5 rounded-full bg-white/10 overflow-hidden">
+              <div
+                id="hud-stamina-bar"
+                class="h-full rounded-full bg-gradient-to-r from-amber-400 via-yellow-300 to-emerald-400 transition-[width] duration-75"
+                style="width: 100%"
+              ></div>
+            </div>
+          </div>
+        </div>
+
+        <div class="bg-[#161224]/72 border border-white/10 rounded-full px-4 py-1.5 text-[11px] text-white/80 flex flex-wrap items-center justify-center gap-x-3 gap-y-1 shadow-lg whitespace-nowrap">
+          <span><kbd class="px-1.5 py-0.5 rounded bg-white/15 text-amber-200 font-semibold">WASD</kbd> Đi</span>
+          <span><kbd class="px-1.5 py-0.5 rounded bg-white/15 text-amber-200 font-semibold">Shift</kbd> Chạy</span>
+          <span><kbd class="px-1.5 py-0.5 rounded bg-white/15 text-sky-300 font-semibold">Space</kbd> Nhảy rào</span>
+          <span><kbd class="px-1.5 py-0.5 rounded bg-white/15 text-yellow-200 font-semibold">F</kbd> Đèn pin</span>
+          <span><kbd class="px-1.5 py-0.5 rounded bg-white/15 text-emerald-300 font-semibold">E</kbd> Hái / Shop</span>
+          <span><kbd class="px-1.5 py-0.5 rounded bg-white/15 text-amber-300 font-semibold">1/2</kbd> Đổi đồ</span>
+          <span><kbd class="px-1.5 py-0.5 rounded bg-white/15 text-rose-300 font-semibold">Q</kbd> Đánh choáng</span>
+          <span><kbd class="px-1.5 py-0.5 rounded bg-white/15 text-purple-200 font-semibold">B</kbd> Cửa hàng</span>
+          <span id="hud-mouse-hint"><kbd class="px-1.5 py-0.5 rounded bg-white/15 text-amber-200 font-semibold">Click / Kéo</kbd> Xoay</span>
+        </div>
+      </div>
+    `;
+  }
+
+  public setMutedVisual(muted: boolean): void {
+    this.muteBtnEl.textContent = muted ? '🔇 Đã tắt [M]' : '🔊 Âm thanh [M]';
+    this.muteBtnEl.className = muted
+      ? 'pointer-events-auto w-full flex items-center justify-center gap-1.5 py-1 px-2 rounded-lg bg-rose-500/20 hover:bg-rose-500/30 border border-rose-400/35 text-[11px] font-sans font-semibold text-rose-200 cursor-pointer transition'
+      : 'pointer-events-auto w-full flex items-center justify-center gap-1.5 py-1 px-2 rounded-lg bg-white/10 hover:bg-white/20 border border-white/15 text-[11px] font-sans font-semibold text-white/90 cursor-pointer transition';
+  }
+
+  public triggerDogBarkAlert(reason: DetectionReason = 'seen'): void {
+    this.barkFlashTimer = 2.6;
+    this.barkReasonTextEl.textContent = `GÂU! GÂU! GÂU! — ${formatDetectionReason(reason)}`;
+    this.barkBadgeEl.classList.remove('hidden');
+  }
+
+  public showShopBlockedWarning(message: string): void {
+    this.shopBlockedTimer = 3.2;
+    this.shopBlockedTextEl.textContent = message;
+    this.shopBlockedBannerEl.classList.remove('hidden');
+    this.pushToast(message, 'danger');
+  }
+
+  public triggerDamageFlash(damageAmount: number, sourceLabel = 'Trúng đạn!'): void {
+    this.damageFlashTimer = 0.35;
+    this.damageFlashEl.style.opacity = '1';
+    this.pushToast(`-${damageAmount} HP (${sourceLabel})`, 'danger');
+  }
+
+  public notifyCropCollected(type: CropType, amount: number): void {
+    const cfg = CROP_CONFIGS[type];
+    this.pushToast(`+${amount} ${cfg.label} ($${cfg.sellPrice * amount})`, 'crop');
+  }
+
+  public notifyDeathRespawn(summary: DeathDropSummary): void {
+    this.deathBannerTimer = 4.6;
+    this.deathBannerEl.classList.remove('hidden');
+
+    if (summary.totalDropped > 0) {
+      const parts: string[] = [];
+      if (summary.dropped.corn > 0) parts.push(`${summary.dropped.corn} Ngô`);
+      if (summary.dropped.sugarcane > 0) parts.push(`${summary.dropped.sugarcane} Mía`);
+      if (summary.dropped.durian > 0) parts.push(`${summary.dropped.durian} Sầu riêng`);
+      this.deathDetailEl.textContent = `Rơi mất 50% nông sản (${parts.join(', ')}) — Toàn bộ bảo vệ đã đặt lại, hồi sinh bên Người Thu Mua (An toàn) với 100% HP.`;
+    } else {
+      this.deathDetailEl.textContent =
+        'Balo đang trống — Toàn bộ bảo vệ đã đặt lại, hồi sinh bên Người Thu Mua (An toàn) với 100% HP.';
+    }
+  }
+
+  public pushToast(message: string, kind: 'crop' | 'danger' | 'info' = 'info'): void {
+    const el = document.createElement('div');
+    const style =
+      kind === 'danger'
+        ? 'bg-rose-950/90 border-rose-400/50 text-rose-100'
+        : kind === 'crop'
+          ? 'bg-emerald-950/88 border-emerald-400/45 text-emerald-100'
+          : 'bg-[#161224]/88 border-white/20 text-white';
+    el.className = `border rounded-xl px-3.5 py-1.5 text-xs font-semibold shadow-lg transition-all duration-300 ${style}`;
+    el.textContent = message;
+    this.toastStackEl.appendChild(el);
+
+    while (this.toastStackEl.children.length > 4) {
+      this.toastStackEl.firstElementChild?.remove();
+    }
+
+    window.setTimeout(() => {
+      el.style.opacity = '0';
+      el.style.transform = 'translateX(12px)';
+      window.setTimeout(() => el.remove(), 260);
+    }, 2200);
+  }
+
+  public update(
+    dt: number,
+    telemetry: PlayerTelemetry,
+    state: GameStateSnapshot,
+    danger: DangerStatus,
+    stats: EngineStats,
+    guards: NPCSnapshot[],
+    dogs: DogSnapshot[],
+    fieldPatches: FieldPatch[],
+    hidingBushes: HidingBush[],
+    mapExtent: number,
+    safeZoneCenter: { x: number; z: number },
+    safeZoneRadius: number,
+    shopOpen: boolean
+  ): void {
+    this.worldMinX = -mapExtent;
+    this.worldMaxX = mapExtent;
+    this.worldMinZ = -mapExtent;
+    this.worldMaxZ = mapExtent;
+    if (this.damageFlashTimer > 0) {
+      this.damageFlashTimer = Math.max(0, this.damageFlashTimer - dt);
+      this.damageFlashEl.style.opacity = String(
+        Math.min(1, this.damageFlashTimer / 0.35)
+      );
+    }
+
+    if (this.barkFlashTimer > 0) {
+      this.barkFlashTimer = Math.max(0, this.barkFlashTimer - dt);
+      if (this.barkFlashTimer <= 0) {
+        this.barkBadgeEl.classList.add('hidden');
+      }
+    }
+
+    if (this.deathBannerTimer > 0) {
+      this.deathBannerTimer = Math.max(0, this.deathBannerTimer - dt);
+      if (this.deathBannerTimer <= 0) {
+        this.deathBannerEl.classList.add('hidden');
+      }
+    }
+
+    if (this.shopBlockedTimer > 0) {
+      this.shopBlockedTimer = Math.max(0, this.shopBlockedTimer - dt);
+      if (this.shopBlockedTimer <= 0) {
+        this.shopBlockedBannerEl.classList.add('hidden');
+      }
+    }
+
+    // 1. Zone badge
+    if (telemetry.zone.id !== this.lastZoneId) {
+      this.lastZoneId = telemetry.zone.id;
+      this.zoneNameEl.textContent = telemetry.zone.name;
+      this.zoneSubEl.textContent = telemetry.zone.subtitle;
+      this.zoneDotEl.style.backgroundColor = telemetry.zone.accentColor;
+      this.zoneDotEl.style.boxShadow = `0 0 10px ${telemetry.zone.accentColor}`;
+      this.safePillEl.classList.toggle('hidden', !telemetry.zone.isSafe);
+    }
+
+    // 2. Money, Backpack & Unlocked Tools
+    this.moneyTextEl.textContent = `$${state.money}`;
+    this.backpackCountEl.textContent = `${state.backpackUsed} / ${state.backpackCapacity}`;
+    const bagPct = Math.min(
+      100,
+      (state.backpackUsed / Math.max(1, state.backpackCapacity)) * 100
+    );
+    this.backpackBarEl.style.width = `${bagPct.toFixed(1)}%`;
+    this.backpackBarEl.className =
+      bagPct >= 100
+        ? 'h-full rounded-full bg-gradient-to-r from-rose-500 to-orange-400 transition-[width] duration-150'
+        : 'h-full rounded-full bg-gradient-to-r from-amber-400 to-lime-400 transition-[width] duration-150';
+    this.invCornEl.textContent = String(state.inventory.corn);
+    this.invCaneEl.textContent = String(state.inventory.sugarcane);
+    this.invDurianEl.textContent = String(state.inventory.durian);
+
+    this.toolKnifeBadgeEl.textContent = state.tools.hasKnife
+      ? '🔪 Dao (Mía): ✓'
+      : '🔪 Dao (Mía): 🔒';
+    this.toolKnifeBadgeEl.className = state.tools.hasKnife
+      ? 'px-2 py-0.5 rounded-md bg-emerald-500/20 border border-emerald-400/40 text-emerald-300 font-bold'
+      : 'px-2 py-0.5 rounded-md bg-white/5 border border-white/10 text-white/50 font-semibold';
+
+    this.toolStickBadgeEl.textContent = state.tools.hasStick
+      ? '🪵 Gậy (Sầu): ✓'
+      : '🪵 Gậy (Sầu): 🔒';
+    this.toolStickBadgeEl.className = state.tools.hasStick
+      ? 'px-2 py-0.5 rounded-md bg-emerald-500/20 border border-emerald-400/40 text-emerald-300 font-bold'
+      : 'px-2 py-0.5 rounded-md bg-white/5 border border-white/10 text-white/50 font-semibold';
+
+    // 3. Flashing Detection Reason & Chase Alert Banner
+    const reasonText = formatDetectionReason(danger.detectionReason);
+    if (danger.level === 'chase') {
+      this.dangerBannerEl.classList.remove('hidden');
+      this.dangerBannerEl.className =
+        'bg-rose-950/92 border border-rose-400/75 rounded-full px-4 py-1.5 shadow-[0_0_25px_rgba(244,63,94,0.55)] flex items-center gap-2 animate-pulse';
+      this.dangerTextEl.textContent = `${reasonText} • TRUY ĐUỔI (x${danger.chaseCount})`;
+    } else if (danger.level === 'alert') {
+      this.dangerBannerEl.classList.remove('hidden');
+      this.dangerBannerEl.className =
+        'bg-amber-950/92 border border-amber-400/75 rounded-full px-4 py-1.5 shadow-[0_0_22px_rgba(245,158,11,0.5)] flex items-center gap-2 animate-pulse';
+      this.dangerTextEl.textContent = `${reasonText}`;
+    } else {
+      this.dangerBannerEl.classList.add('hidden');
+    }
+
+    // 3b. Large Hiding Bush stealth cover indicator (evades Guard NPCs, NOT Dogs!)
+    const showBushStealth = telemetry.isHiddenInBush && !telemetry.zone.isSafe && !shopOpen;
+    this.bushBannerEl.classList.toggle('hidden', !showBushStealth);
+    this.bushVignetteEl.style.opacity = showBushStealth ? '1' : '0';
+
+    // 4. Directional Compass Arrow pointing toward Random Safe Buyer NPC
+    if (telemetry.zone.isSafe || shopOpen) {
+      this.safeCompassEl.classList.add('hidden');
+    } else {
+      const toSafeX = safeZoneCenter.x - telemetry.position.x;
+      const toSafeZ = safeZoneCenter.z - telemetry.position.z;
+      const dist = Math.max(0, Math.round(Math.hypot(toSafeX, toSafeZ) - safeZoneRadius));
+
+      const camFwdX = -Math.sin(telemetry.yaw);
+      const camFwdZ = -Math.cos(telemetry.yaw);
+      const camRightX = Math.cos(telemetry.yaw);
+      const camRightZ = -Math.sin(telemetry.yaw);
+
+      const dotFwd = toSafeX * camFwdX + toSafeZ * camFwdZ;
+      const dotRight = toSafeX * camRightX + toSafeZ * camRightZ;
+      const angleDeg = (Math.atan2(dotRight, dotFwd) * 180) / Math.PI;
+
+      this.safeCompassEl.classList.remove('hidden');
+      this.safeArrowEl.style.transform = `rotate(${angleDeg.toFixed(1)}deg)`;
+      this.safeDistEl.textContent = `${dist}m`;
+
+      const fullBag = state.backpackUsed >= state.backpackCapacity;
+      if (danger.level === 'chase' || danger.level === 'alert') {
+        this.safeCompassEl.className =
+          'bg-emerald-950/90 border border-emerald-400/75 rounded-full px-3.5 py-1.5 shadow-[0_0_16px_rgba(52,211,153,0.4)] flex items-center gap-2';
+        this.safeCompassLabelEl.textContent = 'Chạy về Người Thu Mua (An toàn)';
+      } else if (fullBag) {
+        this.safeCompassEl.className =
+          'bg-amber-950/88 border border-amber-400/65 rounded-full px-3.5 py-1.5 shadow-lg flex items-center gap-2';
+        this.safeCompassLabelEl.textContent = 'Balo đầy! Về Người Thu Mua';
+      } else {
+        this.safeCompassEl.className =
+          'bg-[#161224]/82 border border-emerald-400/40 rounded-full px-3.5 py-1.5 shadow-lg flex items-center gap-2';
+        this.safeCompassLabelEl.textContent = 'Người Thu Mua (An toàn)';
+      }
+    }
+
+    // 5. Buyer Safe Zone Shop Prompt
+    if (telemetry.zone.isSafe && !shopOpen) {
+      this.shopPromptEl.classList.remove('hidden');
+      this.shopPromptTitleEl.textContent = '[E] / [B] Người Thu Mua (Khu An Toàn)';
+      this.shopPromptSubEl.textContent =
+        state.backpackUsed > 0
+          ? `Có ${state.backpackUsed} nông sản sẵn sàng bán (+$${state.backpackValue})`
+          : 'Mở để mua Dao chặt Mía / Gậy khều Sầu Riêng & nâng cấp';
+    } else {
+      this.shopPromptEl.classList.add('hidden');
+    }
+
+    // 6. Harvest Prompt & Tool Lock Banner
+    const hp = telemetry.harvestPrompt;
+    if (hp.kind === 'none' || shopOpen) {
+      this.harvestBoxEl.classList.add('hidden');
+    } else {
+      this.harvestBoxEl.classList.remove('hidden');
+      if (hp.kind === 'harvesting') {
+        const pct = Math.round(hp.progress * 100);
+        this.harvestBoxEl.className =
+          'bg-[#161224]/92 border border-emerald-400/60 rounded-2xl px-4 py-2.5 shadow-2xl min-w-[290px] max-w-sm w-full';
+        this.harvestTitleEl.textContent = `Đang hái trộm ${hp.cropLabel ?? ''}...`;
+        this.harvestSubEl.textContent = `${pct}%`;
+        this.harvestBarWrapEl.classList.remove('hidden');
+        this.harvestBarEl.style.width = `${pct}%`;
+      } else if (hp.kind === 'tool_locked') {
+        this.harvestBoxEl.className =
+          'bg-rose-950/92 border border-rose-400/65 rounded-2xl px-4 py-2.5 shadow-2xl min-w-[300px] max-w-md w-full';
+        this.harvestTitleEl.textContent = `🔒 ${hp.lockMessage ?? 'Chưa đủ dụng cụ!'}`;
+        this.harvestSubEl.textContent = 'Mua tại Người Thu Mua';
+        this.harvestBarWrapEl.classList.add('hidden');
+      } else if (hp.kind === 'ready') {
+        this.harvestBoxEl.className =
+          'bg-[#161224]/88 border border-amber-300/45 rounded-2xl px-4 py-2.5 shadow-2xl min-w-[290px] max-w-sm w-full';
+        this.harvestTitleEl.textContent = `[E] Hái ${hp.cropLabel ?? ''}`;
+        this.harvestSubEl.textContent = 'Bấm hoặc Giữ E';
+        this.harvestBarWrapEl.classList.add('hidden');
+      } else if (hp.kind === 'backpack_full') {
+        this.harvestBoxEl.className =
+          'bg-rose-950/88 border border-rose-400/55 rounded-2xl px-4 py-2.5 shadow-2xl min-w-[290px] max-w-sm w-full';
+        this.harvestTitleEl.textContent = 'Balo đã đầy!';
+        this.harvestSubEl.textContent = 'Về Người Thu Mua bán hàng';
+        this.harvestBarWrapEl.classList.add('hidden');
+      } else if (hp.kind === 'regrowing') {
+        this.harvestBoxEl.className =
+          'bg-[#161224]/82 border border-white/20 rounded-2xl px-4 py-2 shadow-xl min-w-[260px] max-w-sm w-full';
+        this.harvestTitleEl.textContent = `${hp.cropLabel ?? 'Cây'} đang mọc lại...`;
+        this.harvestSubEl.textContent = `${hp.respawnRemaining ?? 0}s`;
+        this.harvestBarWrapEl.classList.add('hidden');
+      }
+    }
+
+    // 7. Weapon Switch Hotbar (appears automatically once player buys Dao and/or Gậy!)
+    const hasAnyWeapon = state.tools.hasKnife || state.tools.hasStick;
+    if (!hasAnyWeapon || shopOpen) {
+      this.weaponBarEl.classList.add('hidden');
+    } else {
+      this.weaponBarEl.classList.remove('hidden');
+
+      const knifeActive = state.equippedWeapon === 'knife';
+      const stickActive = state.equippedWeapon === 'stick';
+
+      this.slotKnifeBtnEl.classList.toggle('hidden', !state.tools.hasKnife);
+      if (state.tools.hasKnife) {
+        this.slotKnifeBtnEl.className = knifeActive
+          ? 'flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-amber-400/25 border-2 border-amber-300 text-amber-100 text-xs font-extrabold shadow-[0_0_14px_rgba(251,191,36,0.45)] cursor-pointer transition'
+          : 'flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white/5 hover:bg-white/15 border border-white/15 text-white/75 text-xs font-bold cursor-pointer transition';
+      }
+
+      this.slotStickBtnEl.classList.toggle('hidden', !state.tools.hasStick);
+      if (state.tools.hasStick) {
+        this.slotStickBtnEl.className = stickActive
+          ? 'flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-emerald-400/25 border-2 border-emerald-300 text-emerald-100 text-xs font-extrabold shadow-[0_0_14px_rgba(52,211,153,0.45)] cursor-pointer transition'
+          : 'flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white/5 hover:bg-white/15 border border-white/15 text-white/75 text-xs font-bold cursor-pointer transition';
+      }
+
+      this.attackBtnEl.classList.toggle('hidden', state.equippedWeapon === 'none');
+    }
+
+    // 8. HP & Stamina
+    const hpPct = Math.max(0, Math.min(100, (state.hp / state.maxHp) * 100));
+    this.hpBarEl.style.width = `${hpPct.toFixed(1)}%`;
+    this.hpTextEl.textContent = `${Math.ceil(state.hp)} / ${state.maxHp}`;
+
+    const stamPct = Math.max(
+      0,
+      Math.min(100, (telemetry.stamina / telemetry.maxStamina) * 100)
+    );
+    this.staminaBarEl.style.width = `${stamPct.toFixed(1)}%`;
+    this.staminaTextEl.textContent = `${Math.round(telemetry.stamina)} / ${telemetry.maxStamina}`;
+
+    if (telemetry.isExhausted) {
+      this.staminaBarEl.className =
+        'h-full rounded-full bg-gradient-to-r from-rose-500 to-orange-400 transition-[width] duration-75';
+    } else if (telemetry.isSprinting) {
+      this.staminaBarEl.className =
+        'h-full rounded-full bg-gradient-to-r from-amber-500 via-amber-300 to-yellow-200 transition-[width] duration-75';
+    } else {
+      this.staminaBarEl.className =
+        'h-full rounded-full bg-gradient-to-r from-amber-400 via-yellow-300 to-emerald-400 transition-[width] duration-75';
+    }
+
+    this.sprintBadgeEl.classList.toggle('hidden', !telemetry.isSprinting);
+    this.exhaustedBadgeEl.classList.toggle('hidden', !telemetry.isExhausted);
+
+    // 8. Flashlight badge & Crosshair
+    this.flashlightBadgeEl.textContent = telemetry.isFlashlightOn
+      ? '🔦 Đèn [F]: BẬT 36m'
+      : '🌑 Đèn [F]: TẮT';
+    this.flashlightBadgeEl.className = telemetry.isFlashlightOn
+      ? 'w-full flex items-center justify-center gap-1 py-1 px-2 rounded-lg bg-amber-400/20 border border-amber-300/45 text-[11px] font-sans font-bold text-amber-200 whitespace-nowrap'
+      : 'w-full flex items-center justify-center gap-1 py-1 px-2 rounded-lg bg-white/5 border border-white/15 text-[11px] font-sans font-semibold text-white/55 whitespace-nowrap';
+
+    this.crosshairEl.style.opacity = telemetry.pointerLocked && !shopOpen ? '1' : '0';
+    if (this.lastPointerLocked !== telemetry.pointerLocked) {
+      this.lastPointerLocked = telemetry.pointerLocked;
+      this.mouseHintEl.innerHTML = telemetry.pointerLocked
+        ? `<kbd class="px-1.5 py-0.5 rounded bg-white/15 text-emerald-300 font-semibold">ESC</kbd> Mở chuột`
+        : `<kbd class="px-1.5 py-0.5 rounded bg-white/15 text-amber-200 font-semibold">Click / Kéo</kbd> Xoay`;
+    }
+
+    // 9. Stats
+    const totalGuards = guards.length;
+    this.statFpsEl.textContent = String(stats.fps);
+    const fpsCls =
+      stats.fps >= 65
+        ? 'text-emerald-400'
+        : stats.fps >= 45
+          ? 'text-amber-300'
+          : 'text-rose-400';
+    if (this.statFpsEl.className !== fpsCls) this.statFpsEl.className = fpsCls;
+    this.statCallsEl.textContent = String(stats.drawCalls);
+    this.statGuardsEl.textContent =
+      danger.chaseCount > 0
+        ? `${danger.chaseCount}/${totalGuards} ĐUỔI`
+        : danger.alertCount > 0
+          ? `${danger.alertCount}/${totalGuards} CẢNH BÁO`
+          : '16 Vàng · 8 Xanh';
+    this.statGuardsEl.className =
+      danger.chaseCount > 0
+        ? 'text-rose-400 font-bold truncate'
+        : danger.alertCount > 0
+          ? 'text-amber-300 font-bold truncate'
+          : 'text-sky-300 truncate';
+    this.statPosEl.textContent = `${Math.round(telemetry.position.x)}, ${Math.round(telemetry.position.z)}`;
+
+    // 10. Dynamic 4x4 Interwoven 2D Minimap (including Field-Edge Hiding Bushes, Stunned Guards & Guard Dogs!)
+    this.renderMinimap(
+      telemetry,
+      guards,
+      dogs,
+      fieldPatches,
+      hidingBushes,
+      safeZoneCenter,
+      safeZoneRadius
+    );
+  }
+
+  private worldToMapX(wx: number): number {
+    return ((wx - this.worldMinX) / (this.worldMaxX - this.worldMinX)) * this.mapSize;
+  }
+
+  private worldToMapY(wz: number): number {
+    return ((wz - this.worldMinZ) / (this.worldMaxZ - this.worldMinZ)) * this.mapSize;
+  }
+
+  private buildStaticMinimapCache(
+    fieldPatches: FieldPatch[],
+    hidingBushes: HidingBush[],
+    safeZoneCenter: { x: number; z: number },
+    safeZoneRadius: number
+  ): HTMLCanvasElement {
+    const off = document.createElement('canvas');
+    off.width = this.mapSize;
+    off.height = this.mapSize;
+    const ctx = off.getContext('2d')!;
+    const S = this.mapSize;
+    const scaleX = S / (this.worldMaxX - this.worldMinX);
+    const scaleY = S / (this.worldMaxZ - this.worldMinZ);
+
+    // Dense wild dark bush background
+    ctx.fillStyle = '#152216';
+    ctx.fillRect(0, 0, S, S);
+
+    // Draw all 16 interwoven farm patches dynamically once
+    const patchStyle: Record<CropType, { fill: string; stroke: string; text: string }> = {
+      corn: { fill: 'rgba(138, 96, 38, 0.72)', stroke: '#f7c934', text: '#fde68a' },
+      sugarcane: { fill: 'rgba(78, 96, 46, 0.76)', stroke: '#a6d453', text: '#d9f99d' },
+      durian: { fill: 'rgba(40, 82, 42, 0.78)', stroke: '#52c456', text: '#bbf7d0' },
+    };
+
+    for (const p of fieldPatches) {
+      const st = patchStyle[p.type];
+      const mx = this.worldToMapX(p.minX);
+      const my = this.worldToMapY(p.minZ);
+      const mw = (p.maxX - p.minX) * scaleX;
+      const mh = (p.maxZ - p.minZ) * scaleY;
+
+      ctx.fillStyle = st.fill;
+      ctx.fillRect(mx, my, mw, mh);
+      ctx.strokeStyle = st.stroke;
+      ctx.lineWidth = p.fenced ? 1.2 : 0.7;
+      ctx.strokeRect(mx, my, mw, mh);
+
+      ctx.fillStyle = st.text;
+      ctx.font = 'bold 7.5px system-ui, sans-serif';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(p.label, mx + mw / 2, my + mh / 2);
+    }
+
+    // Draw Field-Edge Large Hiding Bushes (cached once!)
+    for (let i = 0; i < hidingBushes.length; i++) {
+      const hb = hidingBushes[i];
+      const hx = this.worldToMapX(hb.x);
+      const hy = this.worldToMapY(hb.z);
+      ctx.beginPath();
+      ctx.arc(hx, hy, 2.3, 0, Math.PI * 2);
+      ctx.fillStyle = 'rgba(16, 185, 129, 0.72)';
+      ctx.fill();
+      ctx.strokeStyle = '#6ee7b7';
+      ctx.lineWidth = 0.65;
+      ctx.stroke();
+    }
+
+    // Random Safe Buyer NPC Sanctuary Circle + Lantern Dot
+    const sx = this.worldToMapX(safeZoneCenter.x);
+    const sy = this.worldToMapY(safeZoneCenter.z);
+    const sr = safeZoneRadius * scaleX;
+    ctx.beginPath();
+    ctx.arc(sx, sy, sr, 0, Math.PI * 2);
+    ctx.fillStyle = 'rgba(52, 211, 153, 0.28)';
+    ctx.fill();
+    ctx.strokeStyle = '#3ef2b2';
+    ctx.lineWidth = 1.4;
+    ctx.stroke();
+
+    ctx.beginPath();
+    ctx.arc(sx, sy, 3.2, 0, Math.PI * 2);
+    ctx.fillStyle = '#fde047';
+    ctx.fill();
+
+    return off;
+  }
+
+  private renderMinimap(
+    telemetry: PlayerTelemetry,
+    guards: NPCSnapshot[],
+    dogs: DogSnapshot[],
+    fieldPatches: FieldPatch[],
+    hidingBushes: HidingBush[],
+    safeZoneCenter: { x: number; z: number },
+    safeZoneRadius: number
+  ): void {
+    const ctx = this.minimapCtx;
+    const S = this.mapSize;
+    const scaleX = S / (this.worldMaxX - this.worldMinX);
+
+    if (!this.staticMinimapCanvas) {
+      this.staticMinimapCanvas = this.buildStaticMinimapCache(
+        fieldPatches,
+        hidingBushes,
+        safeZoneCenter,
+        safeZoneRadius
+      );
+    }
+    ctx.drawImage(this.staticMinimapCanvas, 0, 0);
+
+    // Draw all Guard NPCs + 18m / 22° flashlight cones (golden ring when STUNNED 5s!)
+    const guardConePx = NPCManager.DETECT_RANGE * scaleX;
+    const guardHalfFov = NPCManager.HALF_FOV_RAD;
+
+    for (let i = 0; i < guards.length; i++) {
+      const g = guards[i];
+      const gx = this.worldToMapX(g.x);
+      const gy = this.worldToMapY(g.z);
+      const canvasHeading = Math.atan2(Math.cos(g.yaw), Math.sin(g.yaw));
+
+      if (g.state === 'STUNNED') {
+        ctx.beginPath();
+        ctx.arc(gx, gy, 5.2, 0, Math.PI * 2);
+        ctx.strokeStyle = '#fde047';
+        ctx.lineWidth = 1.5;
+        ctx.stroke();
+
+        ctx.beginPath();
+        ctx.arc(gx, gy, 2.8, 0, Math.PI * 2);
+        ctx.fillStyle = '#fde047';
+        ctx.fill();
+        ctx.strokeStyle = '#120d1a';
+        ctx.lineWidth = 0.9;
+        ctx.stroke();
+        continue;
+      }
+
+      const isBluePatrol = g.role === 'patrol';
+      let coneFill = isBluePatrol ? 'rgba(56, 189, 248, 0.28)' : 'rgba(255, 215, 90, 0.20)';
+      let dotFill = isBluePatrol ? '#38bdf8' : '#facc15';
+      if (g.state === 'ALERT') {
+        coneFill = 'rgba(255, 115, 45, 0.42)';
+        dotFill = '#fb923c';
+      } else if (g.state === 'CHASE_SHOOT') {
+        coneFill = 'rgba(244, 63, 94, 0.44)';
+        dotFill = '#ff2e4c';
+      } else if (g.state === 'RETURN') {
+        coneFill = isBluePatrol ? 'rgba(96, 165, 250, 0.20)' : 'rgba(253, 224, 71, 0.14)';
+        dotFill = isBluePatrol ? '#60a5fa' : '#fde047';
+      }
+
+      ctx.beginPath();
+      ctx.moveTo(gx, gy);
+      ctx.arc(gx, gy, guardConePx, canvasHeading - guardHalfFov, canvasHeading + guardHalfFov);
+      ctx.closePath();
+      ctx.fillStyle = coneFill;
+      ctx.fill();
+
+      ctx.beginPath();
+      ctx.arc(gx, gy, isBluePatrol ? 3.2 : 2.3, 0, Math.PI * 2);
+      ctx.fillStyle = dotFill;
+      ctx.fill();
+      ctx.strokeStyle = isBluePatrol ? '#ffffff' : '#120d1a';
+      ctx.lineWidth = isBluePatrol ? 1.1 : 0.85;
+      ctx.stroke();
+    }
+
+    // Draw Companion Guard Dogs on Minimap (orange diamond, red when chasing, yellow ring when STUNNED!)
+    for (let i = 0; i < dogs.length; i++) {
+      const d = dogs[i];
+      const dx = this.worldToMapX(d.x);
+      const dy = this.worldToMapY(d.z);
+
+      if (d.state === 'STUNNED') {
+        ctx.beginPath();
+        ctx.arc(dx, dy, 4.8, 0, Math.PI * 2);
+        ctx.strokeStyle = '#fde047';
+        ctx.lineWidth = 1.4;
+        ctx.stroke();
+      }
+
+      ctx.save();
+      ctx.translate(dx, dy);
+      ctx.rotate(Math.PI / 4);
+      ctx.fillStyle =
+        d.state === 'STUNNED'
+          ? '#fde047'
+          : d.state === 'CHASE'
+            ? '#ff2e4c'
+            : '#fb923c';
+      ctx.fillRect(-2.1, -2.1, 4.2, 4.2);
+      ctx.strokeStyle = '#120d1a';
+      ctx.lineWidth = 0.85;
+      ctx.strokeRect(-2.1, -2.1, 4.2, 4.2);
+      ctx.restore();
+    }
+
+    // Player 36m Flashlight Beam Preview on Minimap (shows beam-clash reach clearly!)
+    const px = this.worldToMapX(telemetry.position.x);
+    const py = this.worldToMapY(telemetry.position.z);
+    const camFwdX = -Math.sin(telemetry.yaw);
+    const camFwdZ = -Math.cos(telemetry.yaw);
+    const playerHeading = Math.atan2(camFwdZ, camFwdX);
+
+    if (telemetry.isFlashlightOn) {
+      const pBeamPx = 36 * scaleX;
+      const pHalfFov = (22 * Math.PI) / 180;
+      ctx.beginPath();
+      ctx.moveTo(px, py);
+      ctx.arc(px, py, pBeamPx, playerHeading - pHalfFov, playerHeading + pHalfFov);
+      ctx.closePath();
+      ctx.fillStyle = 'rgba(255, 248, 210, 0.14)';
+      ctx.fill();
+    }
+
+    // Player Directional Arrow
+    ctx.save();
+    ctx.translate(px, py);
+    ctx.rotate(playerHeading);
+    ctx.beginPath();
+    ctx.moveTo(6.0, 0);
+    ctx.lineTo(-4.0, -3.8);
+    ctx.lineTo(-2.2, 0);
+    ctx.lineTo(-4.0, 3.8);
+    ctx.closePath();
+    ctx.fillStyle = '#ffffff';
+    ctx.fill();
+    ctx.strokeStyle = '#0ea5e9';
+    ctx.lineWidth = 1.3;
+    ctx.stroke();
+    ctx.restore();
+  }
+}

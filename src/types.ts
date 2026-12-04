@@ -1,0 +1,211 @@
+import type * as THREE from 'three';
+
+export type CropType = 'corn' | 'sugarcane' | 'durian';
+
+export type ZoneId =
+  | 'safe_zone'
+  | 'corn_field'
+  | 'sugarcane_field'
+  | 'durian_orchard'
+  | 'wild_bushes';
+
+export type NPCState = 'PATROL' | 'ALERT' | 'CHASE_SHOOT' | 'RETURN' | 'STUNNED';
+
+export type NPCRole = 'farmer' | 'patrol';
+
+export type DogState = 'FOLLOW' | 'CHASE' | 'STUNNED' | 'RETURN';
+
+export type EquippedWeapon = 'none' | 'knife' | 'stick';
+
+export type DetectionReason =
+  | 'none'
+  | 'seen'
+  | 'flashlight_hit'
+  | 'beam_crossed'
+  | 'harvest_noise'
+  | 'dog_alert'
+  | 'dog_bush_alert';
+
+export interface UpgradeState {
+  backpackLevel: number;
+  toolLevel: number;
+  bootsLevel: number;
+  armorLevel: number;
+}
+
+export interface ToolUnlocks {
+  hasKnife: boolean; // Required to harvest Sugarcane
+  hasStick: boolean; // Required to harvest Durian
+}
+
+export type CropInventory = Record<CropType, number>;
+
+export interface CropConfig {
+  type: CropType;
+  label: string;
+  unitLabel: string;
+  sellPrice: number;
+  baseHarvestDuration: number;
+  respawnSeconds: number;
+  accentColor: string;
+  requiredTool?: 'knife' | 'stick';
+}
+
+export interface FieldPatch {
+  id: string;
+  type: CropType;
+  label: string;
+  minX: number;
+  maxX: number;
+  minZ: number;
+  maxZ: number;
+  fenced: boolean;
+}
+
+export interface HidingBush {
+  id: string;
+  x: number;
+  z: number;
+  radius: number;
+}
+
+export interface ZoneDefinition {
+  id: ZoneId;
+  name: string;
+  subtitle: string;
+  accentColor: string;
+  isSafe: boolean;
+  shape: 'circle' | 'rect';
+  center: { x: number; z: number };
+  radius?: number;
+  minX?: number;
+  maxX?: number;
+  minZ?: number;
+  maxZ?: number;
+}
+
+export interface CircleCollider {
+  x: number;
+  z: number;
+  radius: number;
+  blocksVision?: boolean;
+  tag?: string;
+}
+
+export interface BoxCollider {
+  minX: number;
+  maxX: number;
+  minZ: number;
+  maxZ: number;
+  /** Physical height of the collider in meters (e.g., 1.2m for jumpable farm fences) */
+  height?: number;
+  blocksVision?: boolean;
+  tag?: string;
+}
+
+export interface HarvestInstanceRef {
+  layerKey: 'cornCobs' | 'sugarcaneUpper' | 'durianFruits';
+  mesh: THREE.InstancedMesh;
+  instanceIndex: number;
+  baseMatrix: THREE.Matrix4;
+}
+
+export interface CropNode {
+  id: string;
+  type: CropType;
+  zone: ZoneId;
+  patchId: string;
+  position: { x: number; y: number; z: number };
+  harvestable: boolean;
+  respawnTimer: number;
+  maxRespawnTime: number;
+  regrowAnim: number;
+  harvestRefs: HarvestInstanceRef[];
+}
+
+export interface HarvestPromptState {
+  kind: 'none' | 'ready' | 'harvesting' | 'backpack_full' | 'regrowing' | 'tool_locked';
+  cropId?: string;
+  cropType?: CropType;
+  cropLabel?: string;
+  lockMessage?: string;
+  progress: number; // 0..1
+  respawnRemaining?: number;
+}
+
+export interface DangerStatus {
+  level: 'safe' | 'clear' | 'alert' | 'chase';
+  alertCount: number;
+  chaseCount: number;
+  nearestThreatDist: number | null;
+  detectionReason: DetectionReason;
+}
+
+export interface NPCSnapshot {
+  id: string;
+  role: NPCRole;
+  state: NPCState;
+  zone: ZoneId;
+  x: number;
+  z: number;
+  yaw: number;
+  detectionReason: DetectionReason;
+  stunTimer: number;
+}
+
+export interface DogSnapshot {
+  id: string;
+  masterId: string;
+  state: DogState;
+  x: number;
+  z: number;
+  stunTimer: number;
+}
+
+export interface DeathDropSummary {
+  dropped: CropInventory;
+  totalDropped: number;
+}
+
+export interface GameStateSnapshot {
+  hp: number;
+  maxHp: number;
+  stamina: number;
+  maxStamina: number;
+  money: number;
+  isBeingChased: boolean;
+  inventory: CropInventory;
+  backpackUsed: number;
+  backpackCapacity: number;
+  backpackValue: number;
+  upgrades: UpgradeState;
+  tools: ToolUnlocks;
+  equippedWeapon: EquippedWeapon;
+}
+
+export interface EngineStats {
+  fps: number;
+  frameTimeMs: number;
+  drawCalls: number;
+  triangles: number;
+}
+
+export interface PlayerTelemetry {
+  stamina: number;
+  maxStamina: number;
+  isSprinting: boolean;
+  isExhausted: boolean;
+  isMoving: boolean;
+  isHarvesting: boolean;
+  isGrounded: boolean;
+  isFlashlightOn: boolean;
+  isHiddenInBush: boolean;
+  equippedWeapon: EquippedWeapon;
+  isAttacking: boolean;
+  speed: number;
+  position: { x: number; y: number; z: number };
+  yaw: number;
+  zone: ZoneDefinition;
+  pointerLocked: boolean;
+  harvestPrompt: HarvestPromptState;
+}

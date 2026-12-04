@@ -1,0 +1,185 @@
+import * as THREE from 'three';
+import type { EngineStats } from '../types';
+
+export type UpdateCallback = (dt: number, elapsed: number) => void;
+
+export class Engine {
+  public readonly scene: THREE.Scene;
+  public readonly camera: THREE.PerspectiveCamera;
+  public readonly renderer: THREE.WebGLRenderer;
+  public readonly container: HTMLElement;
+
+  private readonly updateCallbacks = new Set<UpdateCallback>();
+  private rafId: number | null = null;
+  private lastTime = 0;
+  private elapsed = 0;
+  private isRunning = false;
+
+  // Performance telemetry & 70+ FPS adaptive safeguard
+  private frameCounter = 0;
+  private fpsAccumTime = 0;
+  private shadowFrameCounter = 0;
+  private shadowUpdateStride = 2; // Updates dynamic flashlight shadow every 2nd frame (~36-72Hz -> half shadow cost!)
+  private currentPixelRatio = 1.0;
+  private lowFpsStrikes = 0;
+  private highRefreshDisplay = false;
+  private stats: EngineStats = {
+    fps: 60,
+    frameTimeMs: 16.6,
+    drawCalls: 0,
+    triangles: 0,
+  };
+
+  constructor(container: HTMLElement) {
+    this.container = container;
+
+    // 1. Pitch-black night scene & fog tuned to reveal the doubled 36m flashlight beam cleanly
+    this.scene = new THREE.Scene();
+    this.scene.background = new THREE.Color('#020408');
+    this.scene.fog = new THREE.Fog('#020408', 6, 44);
+
+    // 2. Camera (far = 58m tightly matches the 44m solid black fog for instant GPU frustum culling)
+    const width = container.clientWidth || window.innerWidth;
+    const height = container.clientHeight || window.innerHeight;
+    this.camera = new THREE.PerspectiveCamera(58, width / height, 0.2, 58);
+    this.camera.position.set(0, 6, 30);
+
+    // 3. Renderer tuned for 70-144+ FPS: pixelRatio capped at 1, hardware PCF shadows, no stencil overhead
+    this.renderer = new THREE.WebGLRenderer({
+      antialias: true,
+      stencil: false,
+      powerPreference: 'high-performance',
+    });
+    this.renderer.setSize(width, height);
+    this.renderer.setPixelRatio(this.currentPixelRatio);
+    this.renderer.shadowMap.enabled = true;
+    this.renderer.shadowMap.autoUpdate = false;
+    this.renderer.shadowMap.needsUpdate = true;
+    this.renderer.shadowMap.type = THREE.PCFShadowMap;
+    this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    this.renderer.toneMappingExposure = 1.0;
+    this.renderer.outputColorSpace = THREE.SRGBColorSpace;
+    this.container.appendChild(this.renderer.domElement);
+
+    // 4. Pitch-Black Night Lighting Rig (Sun/sunset completely disabled; ultra-low ambient ~0.07)
+    const hemiLight = new THREE.HemisphereLight(0x1b2942, 0x05070c, 0.07);
+    this.scene.add(hemiLight);
+
+    window.addEventListener('resize', this.handleResize);
+  }
+
+  /**
+   * Kept as a clean hook for Engine callers (shadows in night mode are cast dynamically
+   * by the player's flashlight SpotLight).
+   */
+  public updateShadowFocus(_focusPoint: THREE.Vector3): void {
+    // No global sun directional light in pitch-black night mode
+  }
+
+  public addUpdateListener(callback: UpdateCallback): () => void {
+    this.updateCallbacks.add(callback);
+    return () => this.updateCallbacks.delete(callback);
+  }
+
+  public start(): void {
+    if (this.isRunning) return;
+    this.isRunning = true;
+    this.lastTime = performance.now();
+    this.rafId = requestAnimationFrame(this.loop);
+  }
+
+  public stop(): void {
+    this.isRunning = false;
+    if (this.rafId !== null) {
+      cancelAnimationFrame(this.rafId);
+      this.rafId = null;
+    }
+  }
+
+  public getStats(): EngineStats {
+    return this.stats;
+  }
+
+  private readonly loop = (now: number): void => {
+    if (!this.isRunning) return;
+    this.rafId = requestAnimationFrame(this.loop);
+
+    const rawDt = (now - this.lastTime) / 1000;
+    this.lastTime = now;
+    const dt = Math.min(Math.max(rawDt, 0.0001), 0.05);
+    this.elapsed += dt;
+
+    for (const cb of this.updateCallbacks) {
+      cb(dt, this.elapsed);
+    }
+
+    // Update flashlight shadow map at half frame rate (indistinguishable visually, cuts shadow cost 50%)
+    if (this.renderer.shadowMap.enabled) {
+      this.shadowFrameCounter++;
+      if (this.shadowFrameCounter >= this.shadowUpdateStride) {
+        this.shadowFrameCounter = 0;
+        this.renderer.shadowMap.needsUpdate = true;
+      }
+    }
+
+    this.renderer.render(this.scene, this.camera);
+
+    // Update FPS & render stats every 250ms + automatic 70+ FPS adaptive safeguard
+    this.frameCounter++;
+    this.fpsAccumTime += rawDt;
+    if (this.fpsAccumTime >= 0.25) {
+      const avgFrameTime = this.fpsAccumTime / this.frameCounter;
+      const fps = Math.round(1 / Math.max(avgFrameTime, 0.0001));
+      this.stats = {
+        fps,
+        frameTimeMs: Math.round(avgFrameTime * 1000 * 10) / 10,
+        drawCalls: this.renderer.info.render.calls,
+        triangles: this.renderer.info.render.triangles,
+      };
+      this.frameCounter = 0;
+      this.fpsAccumTime = 0;
+
+      // Detect high-refresh displays (>=64Hz) vs 60Hz VSync so 60Hz displays don't downscale unnecessarily
+      if (fps >= 64) {
+        this.highRefreshDisplay = true;
+      }
+      const minTargetFps = this.highRefreshDisplay ? 68 : 54;
+      if (fps > 5 && fps < minTargetFps) {
+        this.lowFpsStrikes++;
+        if (this.lowFpsStrikes >= 5) {
+          this.lowFpsStrikes = 0;
+          if (this.currentPixelRatio > 0.85) {
+            this.currentPixelRatio = 0.85;
+            this.renderer.setPixelRatio(this.currentPixelRatio);
+          } else if (this.shadowUpdateStride < 4) {
+            this.shadowUpdateStride = 4;
+          } else if (this.currentPixelRatio > 0.72) {
+            this.currentPixelRatio = 0.72;
+            this.renderer.setPixelRatio(this.currentPixelRatio);
+          } else if (this.renderer.shadowMap.enabled) {
+            this.renderer.shadowMap.enabled = false;
+          }
+        }
+      } else {
+        this.lowFpsStrikes = Math.max(0, this.lowFpsStrikes - 1);
+      }
+    }
+  };
+
+  private readonly handleResize = (): void => {
+    const width = this.container.clientWidth || window.innerWidth;
+    const height = this.container.clientHeight || window.innerHeight;
+    this.camera.aspect = width / height;
+    this.camera.updateProjectionMatrix();
+    this.renderer.setSize(width, height);
+  };
+
+  public dispose(): void {
+    this.stop();
+    window.removeEventListener('resize', this.handleResize);
+    this.renderer.dispose();
+    if (this.renderer.domElement.parentElement === this.container) {
+      this.container.removeChild(this.renderer.domElement);
+    }
+  }
+}
