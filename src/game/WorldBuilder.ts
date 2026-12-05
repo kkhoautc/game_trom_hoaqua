@@ -9,6 +9,7 @@ import type {
   ZoneDefinition,
 } from '../types';
 import { ProceduralAssets, type BuyerNPCObject } from './ProceduralAssets';
+import { SeededRandom } from './SeededRandom';
 
 interface FenceGap {
   center: number;
@@ -71,7 +72,11 @@ export class WorldBuilder {
   // Pre-built ZoneDefinition templates for HUD display
   private readonly zoneTemplates: Record<ZoneDefinition['id'], ZoneDefinition>;
 
-  private rngSeed = 20261204;
+  public currentMapSeed = 20261204;
+  private rng = new SeededRandom(20261204);
+  private isBuilt = false;
+  /** When true (online mode), server authoritative events drive crop respawns, while local timer displays countdown */
+  public onlineCropSync = false;
 
   constructor(private readonly scene: THREE.Scene) {
     this.worldGroup.name = 'InterwovenWildFarmWorld4x4';
@@ -196,13 +201,21 @@ export class WorldBuilder {
   }
 
   private rand(): number {
-    this.rngSeed = (this.rngSeed * 16807) % 2147483647;
-    return (this.rngSeed - 1) / 2147483646;
+    return this.rng.next();
   }
 
-  public build(): void {
-    // True fresh randomization for each session's corn spawn & buyer placement
-    this.pickRandomCornSpawnAndBuyer();
+  public build(mapSeed?: number): void {
+    const seed =
+      typeof mapSeed === 'number' && Number.isFinite(mapSeed)
+        ? Math.floor(Math.abs(mapSeed)) || 1
+        : Math.floor(Math.random() * 2_000_000_000) + 1;
+
+    this.currentMapSeed = seed;
+    this.rng = new SeededRandom(seed);
+
+    // Deterministic Buyer Safe Zone placement derived purely from `mapSeed`
+    // so every online client shares the exact same map, Buyer clearing, bushes, and cropIds!
+    this.pickSeededBuyerAndDefaultSpawn();
 
     this.buildTerrain();
     this.buildBuyerSafeClearing();
@@ -211,53 +224,131 @@ export class WorldBuilder {
     this.buildAllInterwovenCrops();
     this.buildDenseWildBushesAndProps();
 
-    this.scene.add(this.worldGroup);
+    if (!this.isBuilt) {
+      this.scene.add(this.worldGroup);
+      this.isBuilt = true;
+    }
   }
 
   /**
-   * Picks a random Corn forest for the player to spawn amidst the corn stalks,
-   * and places the Safe Buyer NPC randomly inside that same Corn field (13m-21m away).
+   * Rebuilds the entire 4x4 world cleanly using a new authoritative `mapSeed` from the Server.
+   * Ensures every client renders the exact same crops, cropIds, fences, hiding bushes & Buyer spot.
    */
-  private pickRandomCornSpawnAndBuyer(): void {
+  public rebuild(mapSeed: number): void {
+    if (this.isBuilt && this.currentMapSeed === mapSeed) {
+      return;
+    }
+
+    // Remove all previously built children except the reusable targetRingMesh and sectorChunk containers
+    for (let i = this.worldGroup.children.length - 1; i >= 0; i--) {
+      const child = this.worldGroup.children[i];
+      if (child === this.targetRingMesh) continue;
+      const isSectorGroup = this.sectorChunks.some((ch) => ch.group === child);
+      if (isSectorGroup) continue;
+      this.worldGroup.remove(child);
+    }
+
+    for (const ch of this.sectorChunks) {
+      while (ch.group.children.length > 0) {
+        ch.group.remove(ch.group.children[0]);
+      }
+      ch.group.visible = true;
+      ch.crops.length = 0;
+    }
+
+    this.hidingBushes.length = 0;
+    this.crops.length = 0;
+    this.circleColliders.length = 0;
+    this.boxColliders.length = 0;
+    this.cameraObstacles.length = 0;
+    this.cropById.clear();
+    this.regrowingCrops.clear();
+    this.animatingRespawns.clear();
+    this.highlightedCrop = null;
+    this.targetRingMesh.visible = false;
+
+    this.build(mapSeed);
+  }
+
+  /**
+   * Deterministically picks one of the 6 Corn forests and places the Safe Buyer NPC
+   * using ONLY `this.rng` (Mulberry32 seeded by `mapSeed`).
+   */
+  private pickSeededBuyerAndDefaultSpawn(): void {
     const cornPatches = this.fieldPatches.filter((p) => p.type === 'corn');
-    const chosen = cornPatches[Math.floor(Math.random() * cornPatches.length)];
+    const chosen = this.rng.pick(cornPatches);
     this.startingPatchId = chosen.id;
 
-    const margin = 5.0;
-    const minX = chosen.minX + margin;
-    const maxX = chosen.maxX - margin;
-    const minZ = chosen.minZ + margin;
-    const maxZ = chosen.maxZ - margin;
+    const bx = chosen.minX + 5.0 + this.rand() * (chosen.maxX - chosen.minX - 10.0);
+    const bz = chosen.minZ + 5.0 + this.rand() * (chosen.maxZ - chosen.minZ - 10.0);
+    this.safeZoneCenter.set(bx, 0, bz);
+    this.zoneTemplates.safe_zone.center = { x: bx, z: bz };
 
-    // Random player spawn right in the middle of the chosen Corn forest
-    const px = minX + Math.random() * (maxX - minX);
-    const pz = minZ + Math.random() * (maxZ - minZ);
-    this.playerSpawn.set(px, 0, pz);
+    // Pick initial local player spawn inside that Corn patch comfortably away from Buyer
+    const spawn = this.getSpawnPointForRole('thief');
+    this.playerSpawn.copy(spawn);
+  }
 
-    // Pick a random Buyer NPC spot inside that same Corn field, comfortably 12m-22m away from player
-    let bx = (chosen.minX + chosen.maxX) * 0.5;
-    let bz = (chosen.minZ + chosen.maxZ) * 0.5;
+  /**
+   * Picks a clean non-colliding spawn point for a player based on their chosen role.
+   * Uses Math.random() so multiple online players don't stack on top of each other,
+   * WITHOUT altering the deterministic map geometry or cropIds.
+   */
+  public getSpawnPointForRole(role: 'thief' | 'guard'): THREE.Vector3 {
+    if (role === 'guard') {
+      // Spawn Guards on open cross-avenues away from the Thief Buyer Safe Zone
+      const patrolPosts = [
+        { x: 0, z: 0 },
+        { x: -38, z: 0 },
+        { x: 38, z: 0 },
+        { x: 0, z: -38 },
+        { x: 0, z: 38 },
+        { x: -38, z: -38 },
+        { x: 38, z: -38 },
+        { x: -38, z: 38 },
+        { x: 38, z: 38 },
+      ];
+      const valid = patrolPosts.filter(
+        (p) => Math.hypot(p.x - this.safeZoneCenter.x, p.z - this.safeZoneCenter.z) > 16
+      );
+      const chosen = valid[Math.floor(Math.random() * valid.length)] ?? { x: 0, z: 0 };
+      const pt = new THREE.Vector3(
+        chosen.x + (Math.random() - 0.5) * 3.0,
+        0,
+        chosen.z + (Math.random() - 0.5) * 3.0
+      );
+      this.resolveCircleCollision(pt, 0.5);
+      return pt;
+    }
+
+    // Thief spawns in the starting Corn forest 11m–21m away from Safe Buyer NPC
+    const startPatch =
+      this.fieldPatches.find((p) => p.id === this.startingPatchId) ??
+      this.fieldPatches.find((p) => p.type === 'corn')!;
+
+    let bestX = (startPatch.minX + startPatch.maxX) * 0.5;
+    let bestZ = (startPatch.minZ + startPatch.maxZ) * 0.5;
     let bestDist = 0;
 
-    for (let attempt = 0; attempt < 30; attempt++) {
-      const cx = chosen.minX + 4.5 + Math.random() * (chosen.maxX - chosen.minX - 9);
-      const cz = chosen.minZ + 4.5 + Math.random() * (chosen.maxZ - chosen.minZ - 9);
-      const d = Math.hypot(cx - px, cz - pz);
-      if (d >= 12.5 && d <= 23.0) {
-        bx = cx;
-        bz = cz;
-        bestDist = d;
+    for (let attempt = 0; attempt < 24; attempt++) {
+      const cx = startPatch.minX + 4.5 + Math.random() * (startPatch.maxX - startPatch.minX - 9);
+      const cz = startPatch.minZ + 4.5 + Math.random() * (startPatch.maxZ - startPatch.minZ - 9);
+      const d = Math.hypot(cx - this.safeZoneCenter.x, cz - this.safeZoneCenter.z);
+      if (d >= 11.5 && d <= 22.0) {
+        bestX = cx;
+        bestZ = cz;
         break;
       }
       if (d > bestDist) {
-        bx = cx;
-        bz = cz;
+        bestX = cx;
+        bestZ = cz;
         bestDist = d;
       }
     }
 
-    this.safeZoneCenter.set(bx, 0, bz);
-    this.zoneTemplates.safe_zone.center = { x: bx, z: bz };
+    const pt = new THREE.Vector3(bestX, 0, bestZ);
+    this.resolveCircleCollision(pt, 0.5);
+    return pt;
   }
 
   /** Respawn safely right next to the Buyer NPC inside their safe lantern clearing */
@@ -530,11 +621,8 @@ export class WorldBuilder {
             ];
 
       for (const cand of candidates) {
-        // Keep clear of Buyer Safe Zone clearing and initial spawn point
+        // Keep clear of deterministic Buyer Safe Zone clearing ONLY (so every client gets identical bushes!)
         if (Math.hypot(cand.x - this.safeZoneCenter.x, cand.z - this.safeZoneCenter.z) < 5.6) {
-          continue;
-        }
-        if (Math.hypot(cand.x - this.playerSpawn.x, cand.z - this.playerSpawn.z) < 3.0) {
           continue;
         }
 
@@ -585,11 +673,10 @@ export class WorldBuilder {
     let caneCounter = 0;
     let durCounter = 0;
 
-    const tooCloseToClearings = (x: number, z: number, buyerMargin = 3.5, spawnMargin = 1.6) => {
+    // Purely deterministic exclusion (NEVER depends on per-client playerSpawn!) -> identical cropIds across all clients!
+    const tooCloseToClearings = (x: number, z: number, buyerMargin = 3.5) => {
       const db = Math.hypot(x - this.safeZoneCenter.x, z - this.safeZoneCenter.z);
       if (db < buyerMargin) return true;
-      const dp = Math.hypot(x - this.playerSpawn.x, z - this.playerSpawn.z);
-      if (dp < spawnMargin) return true;
       for (let i = 0; i < this.hidingBushes.length; i++) {
         const hb = this.hidingBushes[i];
         if (Math.hypot(x - hb.x, z - hb.z) < hb.radius + 0.55) return true;
@@ -610,7 +697,7 @@ export class WorldBuilder {
           for (let x = patch.minX + 2.4; x <= patch.maxX - 2.4; x += 3.0) {
             const jx = x + (this.rand() - 0.5) * 0.65;
             const jz = z + (this.rand() - 0.5) * 0.65;
-            if (tooCloseToClearings(jx, jz, 3.6, 1.5)) continue;
+            if (tooCloseToClearings(jx, jz, 3.6)) continue;
 
             const rotY = this.rand() * Math.PI * 2;
             const s = 0.94 + this.rand() * 0.24;
@@ -694,7 +781,7 @@ export class WorldBuilder {
 
             const jx = x + (this.rand() - 0.5) * 0.65;
             const jz = z + (this.rand() - 0.5) * 0.65;
-            if (tooCloseToClearings(jx, jz, 3.8, 1.8)) continue;
+            if (tooCloseToClearings(jx, jz, 3.8)) continue;
 
             const rotY = this.rand() * Math.PI * 2;
             const sy = 0.9 + this.rand() * 0.28;
@@ -762,7 +849,7 @@ export class WorldBuilder {
           for (let x = patch.minX + 4.8; x <= patch.maxX - 4.8; x += 7.6) {
             const jx = x + (this.rand() - 0.5) * 1.8;
             const jz = z + (this.rand() - 0.5) * 1.8;
-            if (tooCloseToClearings(jx, jz, 4.8, 2.5)) continue;
+            if (tooCloseToClearings(jx, jz, 4.8)) continue;
 
             const rotY = this.rand() * Math.PI * 2;
             const s = 0.88 + this.rand() * 0.24;
@@ -897,9 +984,8 @@ export class WorldBuilder {
       const bx = (this.rand() - 0.5) * 168;
       const bz = (this.rand() - 0.5) * 168;
 
-      // Keep Buyer clearing, player spawn, and large hiding bushes clear
+      // Keep Buyer clearing and large hiding bushes clear (purely deterministic for multiplayer sync!)
       if (Math.hypot(bx - this.safeZoneCenter.x, bz - this.safeZoneCenter.z) < 4.2) continue;
-      if (Math.hypot(bx - this.playerSpawn.x, bz - this.playerSpawn.z) < 2.5) continue;
 
       let overlapsHiding = false;
       for (let h = 0; h < this.hidingBushes.length; h++) {
@@ -973,10 +1059,10 @@ export class WorldBuilder {
   // RUNTIME QUERIES, 20s CROP RESPAWN, TARGET RING, LOS & COLLISION
   // =========================================================================
 
-  public update(dt: number, elapsed: number, focusPos?: THREE.Vector3): void {
-    // 0. Fast 4x4 spatial distance culling (hides sectors strictly beyond 44m black fog!)
+  public update(dt: number, elapsed: number, focusPos?: THREE.Vector3, cullRadius = 66): void {
+    // 0. Fast 4x4 spatial distance culling (hides sectors strictly beyond night fog!)
     if (focusPos) {
-      const cullDistSq = 66 * 66;
+      const cullDistSq = cullRadius * cullRadius;
       for (let i = 0; i < this.sectorChunks.length; i++) {
         const ch = this.sectorChunks[i];
         const dx = ch.cx - focusPos.x;
@@ -990,11 +1076,14 @@ export class WorldBuilder {
       for (const node of this.regrowingCrops) {
         node.respawnTimer -= dt;
         if (node.respawnTimer <= 0) {
-          node.respawnTimer = 0;
-          node.harvestable = true;
-          node.regrowAnim = 0.02;
-          this.regrowingCrops.delete(node);
-          this.animatingRespawns.add(node);
+          if (this.onlineCropSync) {
+            // In online mode, hold at 0 until authoritative `crop:respawn` arrives (with +1.5s safety fallback)
+            if (node.respawnTimer <= -1.5) {
+              this.respawnCropNow(node.id);
+            }
+          } else {
+            this.respawnCropNow(node.id);
+          }
         }
       }
     }
@@ -1148,11 +1237,17 @@ export class WorldBuilder {
     return this.zoneTemplates.wild_bushes;
   }
 
-  public setCropHarvested(cropId: string, harvested: boolean): boolean {
+  public setCropHarvested(
+    cropId: string,
+    harvested: boolean,
+    customRespawnSec?: number
+  ): boolean {
     const node = this.cropById.get(cropId);
     if (!node) return false;
     node.harvestable = !harvested;
-    node.respawnTimer = harvested ? node.maxRespawnTime : 0;
+    node.respawnTimer = harvested
+      ? Math.max(0.1, customRespawnSec ?? node.maxRespawnTime)
+      : 0;
     node.regrowAnim = harvested ? 0 : 1;
 
     if (harvested) {
@@ -1169,6 +1264,27 @@ export class WorldBuilder {
       layer.instanceMatrix.needsUpdate = true;
     }
     return true;
+  }
+
+  /** Triggers smooth spring-in respawn animation (used locally offline & on server `crop:respawn` online) */
+  public respawnCropNow(cropId: string): boolean {
+    const node = this.cropById.get(cropId);
+    if (!node) return false;
+    node.respawnTimer = 0;
+    node.harvestable = true;
+    node.regrowAnim = 0.02;
+    this.regrowingCrops.delete(node);
+    this.animatingRespawns.add(node);
+    return true;
+  }
+
+  /** Applies the initial list of currently harvested crops sent by Server on room join */
+  public applyServerHarvestedCrops(
+    list: Array<{ cropId: string; remainingSec: number }>
+  ): void {
+    for (const item of list) {
+      this.setCropHarvested(item.cropId, true, item.remainingSec);
+    }
   }
 
   public isInteriorFenceAhead(

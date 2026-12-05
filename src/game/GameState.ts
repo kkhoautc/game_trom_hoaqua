@@ -185,11 +185,51 @@ export class GameState {
 
   private readonly events: GameStateEvents;
   private safeHealDelay = 0;
+  private isOnlineCloudMode = false;
 
   constructor(events: GameStateEvents = {}) {
     this.events = events;
     this.load();
     this.stamina = this.getMaxStamina();
+  }
+
+  public setOnlineCloudMode(enabled: boolean): void {
+    this.isOnlineCloudMode = enabled;
+    if (!enabled) {
+      this.load();
+      this.hp = this.maxHp;
+      this.stamina = this.getMaxStamina();
+    }
+  }
+
+  public setInventory(inv: CropInventory): void {
+    this.inventory = {
+      corn: Math.max(0, Math.floor(inv.corn)),
+      sugarcane: Math.max(0, Math.floor(inv.sugarcane)),
+      durian: Math.max(0, Math.floor(inv.durian)),
+    };
+  }
+
+  public applyAuthoritativePvpHit(
+    appliedDamage: number,
+    remainingHp: number,
+    killed: boolean,
+    dropped: CropInventory,
+    totalDropped: number,
+    remainingInventory: CropInventory
+  ): void {
+    this.safeHealDelay = 2.0;
+    this.hp = Math.max(0, Math.min(this.maxHp, remainingHp));
+    this.events.onDamage?.(appliedDamage, this.hp);
+
+    if (killed) {
+      this.setInventory(remainingInventory);
+      this.hp = this.maxHp;
+      this.stamina = this.getMaxStamina();
+      this.isBeingChased = false;
+      this.safeHealDelay = 0;
+      this.events.onDeath?.({ dropped, totalDropped });
+    }
   }
 
   // ---------- Tool Progression Rules ----------
@@ -461,6 +501,7 @@ export class GameState {
   // ---------- Persistence (localStorage) ----------
 
   public save(): void {
+    if (this.isOnlineCloudMode) return;
     try {
       const data: SavedProgress = {
         money: this.money,
@@ -530,6 +571,40 @@ export class GameState {
     } catch {
       // Ignore corrupted localStorage cleanly
     }
+  }
+
+  public applyCloudThiefProfile(profile: {
+    money: number;
+    upgrades: {
+      backpackLevel: number;
+      toolLevel: number;
+      bootsLevel: number;
+      armorLevel: number;
+      hasKnife: boolean;
+      hasStick: boolean;
+      equippedWeapon: EquippedWeapon;
+    };
+  }): void {
+    this.money = Math.max(0, Math.floor(profile.money));
+    this.upgrades.backpackLevel = Math.max(0, Math.min(5, Math.floor(profile.upgrades.backpackLevel)));
+    this.upgrades.toolLevel = Math.max(0, Math.min(5, Math.floor(profile.upgrades.toolLevel)));
+    this.upgrades.bootsLevel = Math.max(0, Math.min(5, Math.floor(profile.upgrades.bootsLevel)));
+    this.upgrades.armorLevel = Math.max(0, Math.min(5, Math.floor(profile.upgrades.armorLevel)));
+    this.tools.hasKnife = Boolean(profile.upgrades.hasKnife);
+    this.tools.hasStick = Boolean(profile.upgrades.hasStick);
+    if (profile.upgrades.equippedWeapon === 'knife' && this.tools.hasKnife) {
+      this.equippedWeapon = 'knife';
+    } else if (profile.upgrades.equippedWeapon === 'stick' && this.tools.hasStick) {
+      this.equippedWeapon = 'stick';
+    } else if (this.tools.hasStick) {
+      this.equippedWeapon = 'stick';
+    } else if (this.tools.hasKnife) {
+      this.equippedWeapon = 'knife';
+    } else {
+      this.equippedWeapon = 'none';
+    }
+    this.stamina = this.getMaxStamina();
+    this.events.onWeaponChanged?.(this.equippedWeapon);
   }
 
   public resetSave(): void {

@@ -1777,4 +1777,99 @@ export class ProceduralAssets {
       stunHalo,
     };
   }
+
+  // =========================================================================
+  // 13. SHARED LIGHTWEIGHT PROPS FOR GLTF CHARACTERS (Role Ring, Tools, Gun, Stun Halo)
+  // =========================================================================
+
+  public static createRoleGroundRing(
+    colorHex: number,
+    innerRadius = 0.46,
+    outerRadius = 0.62,
+    opacity = 0.62
+  ): THREE.Mesh {
+    const geo = new THREE.RingGeometry(innerRadius, outerRadius, 18);
+    geo.rotateX(-Math.PI / 2);
+    const mat = new THREE.MeshBasicMaterial({
+      color: colorHex,
+      transparent: true,
+      opacity,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+      fog: true,
+    });
+    const mesh = new THREE.Mesh(geo, mat);
+    mesh.position.y = 0.04;
+    return mesh;
+  }
+
+  public static createStunHalo(yOffset = 2.02): THREE.Group {
+    const stunHalo = new THREE.Group();
+    stunHalo.position.set(0, yOffset, 0);
+    stunHalo.visible = false;
+
+    const starMat = createFlatMat(0xffe95c, {
+      emissive: 0xffd029,
+      emissiveIntensity: 2.2,
+      roughness: 0.2,
+    });
+    const starParts: THREE.BufferGeometry[] = [];
+    for (let i = 0; i < 3; i++) {
+      const a = (i * Math.PI * 2) / 3;
+      const g = new THREE.OctahedronGeometry(0.105, 0);
+      g.applyMatrix4(makeTransform(Math.cos(a) * 0.34, 0, Math.sin(a) * 0.34));
+      starParts.push(g.index ? g.toNonIndexed() : g);
+    }
+    stunHalo.add(new THREE.Mesh(mergeParts(starParts), starMat));
+    return stunHalo;
+  }
+
+  public static createGltfWeaponProps(): {
+    knife: THREE.Mesh;
+    stick: THREE.Mesh;
+    gun: THREE.Mesh;
+    flashlight: THREE.Mesh;
+  } {
+    const vMat = this.getVertexColorMaterial();
+
+    const knife = new THREE.Mesh(
+      mergeParts([
+        colorizeGeometry(new THREE.BoxGeometry(0.06, 0.16, 0.07), 0x4a2f1b, makeTransform(0, 0, 0.02)),
+        colorizeGeometry(new THREE.BoxGeometry(0.09, 0.04, 0.12), 0x9ca3af, makeTransform(0, 0.06, 0.08)),
+        colorizeGeometry(new THREE.BoxGeometry(0.035, 0.1, 0.44), 0xe2e8f0, makeTransform(0, 0.05, 0.32)),
+      ]),
+      vMat
+    );
+    knife.visible = false;
+
+    const stick = new THREE.Mesh(
+      mergeParts([
+        colorizeGeometry(new THREE.CylinderGeometry(0.032, 0.036, 1.05, 6), 0x7a5027, makeTransform(0, 0.05, 0.45, Math.PI / 2, 0, 0)),
+        colorizeGeometry(new THREE.BoxGeometry(0.045, 0.09, 0.16), 0xd4a34c, makeTransform(0, 0.09, 0.96, 0.45, 0, 0)),
+      ]),
+      vMat
+    );
+    stick.visible = false;
+
+    const gun = new THREE.Mesh(
+      mergeParts([
+        colorizeGeometry(new THREE.BoxGeometry(0.11, 0.14, 0.46), 0x22262e, makeTransform(0, 0, 0.18)),
+        colorizeGeometry(new THREE.CylinderGeometry(0.035, 0.035, 0.32, 6), 0x4b5563, makeTransform(0, 0.02, 0.48, Math.PI / 2, 0, 0)),
+        colorizeGeometry(new THREE.BoxGeometry(0.09, 0.14, 0.1), 0x4a311d, makeTransform(0, -0.09, 0.04)),
+      ]),
+      vMat
+    );
+    gun.visible = false;
+
+    const flashlight = new THREE.Mesh(
+      mergeParts([
+        colorizeGeometry(new THREE.CylinderGeometry(0.042, 0.038, 0.24, 6), 0x1e293b, makeTransform(0, 0, 0.08, Math.PI / 2, 0, 0)),
+        colorizeGeometry(new THREE.CylinderGeometry(0.055, 0.044, 0.07, 6), 0xfef08a, makeTransform(0, 0, 0.22, Math.PI / 2, 0, 0)),
+      ]),
+      vMat
+    );
+    flashlight.visible = false;
+
+    return { knife, stick, gun, flashlight };
+  }
 }

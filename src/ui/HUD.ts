@@ -7,10 +7,13 @@ import type {
   EngineStats,
   FieldPatch,
   GameStateSnapshot,
+  GuardSensorAlert,
   HidingBush,
   NPCSnapshot,
   PlayerTelemetry,
+  RemotePlayerMinimapSnapshot,
 } from '../types';
+import type { GuardProfile, PlayerRole } from '../network/ApiClient';
 import { CROP_CONFIGS } from '../game/GameState';
 import { NPCManager } from '../game/NPCManager';
 
@@ -39,6 +42,7 @@ export interface HUDCallbacks {
   onStartGame?: () => void;
   onEquipWeapon?: (weapon: 'knife' | 'stick') => void;
   onTriggerAttack?: () => void;
+  onSwitchRole?: () => void;
 }
 
 export class HUD {
@@ -49,14 +53,24 @@ export class HUD {
   private readonly damageFlashEl: HTMLElement;
   private readonly bushVignetteEl: HTMLElement;
   private readonly bushBannerEl: HTMLElement;
+  private readonly stunVignetteEl: HTMLElement;
+  private readonly stunBannerEl: HTMLElement;
+  private readonly stunTextEl: HTMLElement;
   private readonly zoneDotEl: HTMLElement;
   private readonly zoneNameEl: HTMLElement;
   private readonly zoneSubEl: HTMLElement;
   private readonly safePillEl: HTMLElement;
+  private readonly onlineBadgeEl: HTMLElement;
 
   private readonly moneyTextEl: HTMLElement;
+  private readonly bagHeaderLabelEl: HTMLElement;
   private readonly backpackCountEl: HTMLElement;
   private readonly backpackBarEl: HTMLElement;
+  private readonly thiefInvSectionEl: HTMLElement;
+  private readonly guardGearSectionEl: HTMLElement;
+  private readonly guardFlashStatEl: HTMLElement;
+  private readonly guardDogStatEl: HTMLElement;
+  private readonly guardGunStatEl: HTMLElement;
   private readonly invCornEl: HTMLElement;
   private readonly invCaneEl: HTMLElement;
   private readonly invDurianEl: HTMLElement;
@@ -70,6 +84,11 @@ export class HUD {
   private readonly shopBlockedBannerEl: HTMLElement;
   private readonly shopBlockedTextEl: HTMLElement;
 
+  private readonly guardSensorEl: HTMLElement;
+  private readonly guardSensorArrowEl: HTMLElement;
+  private readonly guardSensorLabelEl: HTMLElement;
+  private readonly guardSensorDistEl: HTMLElement;
+
   private readonly safeCompassEl: HTMLElement;
   private readonly safeArrowEl: HTMLElement;
   private readonly safeDistEl: HTMLElement;
@@ -79,6 +98,7 @@ export class HUD {
   private readonly minimapCtx: CanvasRenderingContext2D;
   private staticMinimapCanvas: HTMLCanvasElement | null = null;
   private readonly muteBtnEl: HTMLButtonElement;
+  private readonly switchRoleBtnEl: HTMLButtonElement;
   private readonly flashlightBadgeEl: HTMLElement;
 
   private readonly statFpsEl: HTMLElement;
@@ -101,6 +121,9 @@ export class HUD {
   private readonly slotKnifeBtnEl: HTMLButtonElement;
   private readonly slotStickBtnEl: HTMLButtonElement;
   private readonly attackBtnEl: HTMLButtonElement;
+  private readonly guardShootBtnEl: HTMLButtonElement;
+  private readonly guardShootLabelEl: HTMLElement;
+  private readonly guardShopBtnEl: HTMLButtonElement;
 
   private readonly hpBarEl: HTMLElement;
   private readonly hpTextEl: HTMLElement;
@@ -110,10 +133,13 @@ export class HUD {
   private readonly exhaustedBadgeEl: HTMLElement;
 
   private readonly crosshairEl: HTMLElement;
-  private readonly mouseHintEl: HTMLElement;
+  private readonly controlsBarEl: HTMLElement;
   private readonly toastStackEl: HTMLElement;
   private readonly deathBannerEl: HTMLElement;
   private readonly deathDetailEl: HTMLElement;
+
+  private sessionMode: 'offline' | 'online' = 'offline';
+  private guardProfile: GuardProfile | null = null;
 
   private lastZoneId = '';
   private lastPointerLocked: boolean | null = null;
@@ -145,14 +171,24 @@ export class HUD {
     this.damageFlashEl = document.getElementById('hud-damage-flash')!;
     this.bushVignetteEl = document.getElementById('hud-bush-vignette')!;
     this.bushBannerEl = document.getElementById('hud-bush-banner')!;
+    this.stunVignetteEl = document.getElementById('hud-stun-vignette')!;
+    this.stunBannerEl = document.getElementById('hud-stun-banner')!;
+    this.stunTextEl = document.getElementById('hud-stun-text')!;
     this.zoneDotEl = document.getElementById('hud-zone-dot')!;
     this.zoneNameEl = document.getElementById('hud-zone-name')!;
     this.zoneSubEl = document.getElementById('hud-zone-sub')!;
     this.safePillEl = document.getElementById('hud-safe-pill')!;
+    this.onlineBadgeEl = document.getElementById('hud-online-badge')!;
 
     this.moneyTextEl = document.getElementById('hud-money')!;
+    this.bagHeaderLabelEl = document.getElementById('hud-bag-header-label')!;
     this.backpackCountEl = document.getElementById('hud-backpack-count')!;
     this.backpackBarEl = document.getElementById('hud-backpack-bar')!;
+    this.thiefInvSectionEl = document.getElementById('hud-thief-inv-section')!;
+    this.guardGearSectionEl = document.getElementById('hud-guard-gear-section')!;
+    this.guardFlashStatEl = document.getElementById('hud-guard-flash-stat')!;
+    this.guardDogStatEl = document.getElementById('hud-guard-dog-stat')!;
+    this.guardGunStatEl = document.getElementById('hud-guard-gun-stat')!;
     this.invCornEl = document.getElementById('hud-inv-corn')!;
     this.invCaneEl = document.getElementById('hud-inv-cane')!;
     this.invDurianEl = document.getElementById('hud-inv-durian')!;
@@ -166,6 +202,11 @@ export class HUD {
     this.shopBlockedBannerEl = document.getElementById('hud-shop-blocked-banner')!;
     this.shopBlockedTextEl = document.getElementById('hud-shop-blocked-text')!;
 
+    this.guardSensorEl = document.getElementById('hud-guard-sensor')!;
+    this.guardSensorArrowEl = document.getElementById('hud-guard-sensor-arrow')!;
+    this.guardSensorLabelEl = document.getElementById('hud-guard-sensor-label')!;
+    this.guardSensorDistEl = document.getElementById('hud-guard-sensor-dist')!;
+
     this.safeCompassEl = document.getElementById('hud-safe-compass')!;
     this.safeArrowEl = document.getElementById('hud-safe-arrow')!;
     this.safeDistEl = document.getElementById('hud-safe-dist')!;
@@ -178,6 +219,7 @@ export class HUD {
     this.minimapCtx = this.minimapCanvas.getContext('2d')!;
 
     this.muteBtnEl = document.getElementById('hud-mute-btn') as HTMLButtonElement;
+    this.switchRoleBtnEl = document.getElementById('hud-switch-role-btn') as HTMLButtonElement;
     this.flashlightBadgeEl = document.getElementById('hud-flashlight-badge')!;
     this.setMutedVisual(initialMuted);
     this.muteBtnEl.addEventListener('click', (e) => {
@@ -186,6 +228,10 @@ export class HUD {
         const nowMuted = this.callbacks.onToggleMute();
         this.setMutedVisual(nowMuted);
       }
+    });
+    this.switchRoleBtnEl.addEventListener('click', (e) => {
+      e.stopPropagation();
+      this.callbacks.onSwitchRole?.();
     });
 
     this.statFpsEl = document.getElementById('hud-stat-fps')!;
@@ -212,6 +258,9 @@ export class HUD {
     this.slotKnifeBtnEl = document.getElementById('hud-slot-knife') as HTMLButtonElement;
     this.slotStickBtnEl = document.getElementById('hud-slot-stick') as HTMLButtonElement;
     this.attackBtnEl = document.getElementById('hud-attack-btn') as HTMLButtonElement;
+    this.guardShootBtnEl = document.getElementById('hud-guard-shoot-btn') as HTMLButtonElement;
+    this.guardShootLabelEl = document.getElementById('hud-guard-shoot-label')!;
+    this.guardShopBtnEl = document.getElementById('hud-guard-shop-btn') as HTMLButtonElement;
 
     this.slotKnifeBtnEl.addEventListener('click', (e) => {
       e.stopPropagation();
@@ -225,6 +274,14 @@ export class HUD {
       e.stopPropagation();
       this.callbacks.onTriggerAttack?.();
     });
+    this.guardShootBtnEl.addEventListener('click', (e) => {
+      e.stopPropagation();
+      this.callbacks.onTriggerAttack?.();
+    });
+    this.guardShopBtnEl.addEventListener('click', (e) => {
+      e.stopPropagation();
+      this.callbacks.onOpenShop?.();
+    });
 
     this.hpBarEl = document.getElementById('hud-hp-bar')!;
     this.hpTextEl = document.getElementById('hud-hp-text')!;
@@ -234,7 +291,7 @@ export class HUD {
     this.exhaustedBadgeEl = document.getElementById('hud-exhausted-badge')!;
 
     this.crosshairEl = document.getElementById('hud-crosshair')!;
-    this.mouseHintEl = document.getElementById('hud-mouse-hint')!;
+    this.controlsBarEl = document.getElementById('hud-controls-bar')!;
     this.toastStackEl = document.getElementById('hud-toast-stack')!;
     this.deathBannerEl = document.getElementById('hud-death-banner')!;
     this.deathDetailEl = document.getElementById('hud-death-detail')!;
@@ -242,6 +299,79 @@ export class HUD {
 
   public hideStartScreen(): void {
     this.startOverlayEl.classList.add('hidden');
+  }
+
+  public resetMinimapCache(): void {
+    this.staticMinimapCanvas = null;
+  }
+
+  public setSessionMode(
+    mode: 'offline' | 'online',
+    role: PlayerRole,
+    username?: string,
+    guardProfile?: GuardProfile
+  ): void {
+    this.sessionMode = mode;
+    if (guardProfile) {
+      this.guardProfile = guardProfile;
+    }
+
+    const isGuard = role === 'guard';
+    if (mode === 'online' && username) {
+      this.onlineBadgeEl.classList.remove('hidden');
+      this.onlineBadgeEl.textContent = isGuard
+        ? `🌐 ${username} • 🔦 Bảo Vệ`
+        : `🌐 ${username} • 🌽 Ăn Trộm`;
+      this.onlineBadgeEl.className = isGuard
+        ? 'inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-sky-500/20 border border-sky-400/45 text-[10px] font-extrabold text-sky-200 w-fit'
+        : 'inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-amber-500/20 border border-amber-400/45 text-[10px] font-extrabold text-amber-200 w-fit';
+      this.switchRoleBtnEl.classList.remove('hidden');
+    } else {
+      this.onlineBadgeEl.classList.add('hidden');
+      this.switchRoleBtnEl.classList.add('hidden');
+    }
+
+    this.thiefInvSectionEl.classList.toggle('hidden', isGuard);
+    this.guardGearSectionEl.classList.toggle('hidden', !isGuard);
+    this.bagHeaderLabelEl.textContent = isGuard ? 'Lương Tuần Tra' : 'Balo';
+
+    this.controlsBarEl.innerHTML = isGuard
+      ? `
+          <span><kbd class="px-1.5 py-0.5 rounded bg-white/15 text-sky-200 font-semibold">WASD</kbd> Tuần tra</span>
+          <span><kbd class="px-1.5 py-0.5 rounded bg-white/15 text-sky-200 font-semibold">Shift</kbd> Chạy</span>
+          <span><kbd class="px-1.5 py-0.5 rounded bg-white/15 text-sky-300 font-semibold">Space</kbd> Nhảy rào</span>
+          <span><kbd class="px-1.5 py-0.5 rounded bg-white/15 text-cyan-200 font-semibold">F</kbd> Đèn pin xanh</span>
+          <span><kbd class="px-1.5 py-0.5 rounded bg-white/15 text-rose-300 font-semibold">Click / Q</kbd> Bắn súng</span>
+          <span><kbd class="px-1.5 py-0.5 rounded bg-white/15 text-amber-200 font-semibold">B</kbd> Cửa hàng Bảo Vệ</span>
+          <span id="hud-mouse-hint"><kbd class="px-1.5 py-0.5 rounded bg-white/15 text-amber-200 font-semibold">Click / Kéo</kbd> Xoay</span>
+        `
+      : `
+          <span><kbd class="px-1.5 py-0.5 rounded bg-white/15 text-amber-200 font-semibold">WASD</kbd> Đi</span>
+          <span><kbd class="px-1.5 py-0.5 rounded bg-white/15 text-amber-200 font-semibold">Shift</kbd> Chạy</span>
+          <span><kbd class="px-1.5 py-0.5 rounded bg-white/15 text-sky-300 font-semibold">Space</kbd> Nhảy rào</span>
+          <span><kbd class="px-1.5 py-0.5 rounded bg-white/15 text-yellow-200 font-semibold">F</kbd> Đèn pin</span>
+          <span><kbd class="px-1.5 py-0.5 rounded bg-white/15 text-emerald-300 font-semibold">E</kbd> Hái / Shop</span>
+          <span><kbd class="px-1.5 py-0.5 rounded bg-white/15 text-amber-300 font-semibold">1/2</kbd> Đổi đồ</span>
+          <span><kbd class="px-1.5 py-0.5 rounded bg-white/15 text-rose-300 font-semibold">Q</kbd> Đánh choáng</span>
+          <span><kbd class="px-1.5 py-0.5 rounded bg-white/15 text-purple-200 font-semibold">B</kbd> Cửa hàng</span>
+          <span id="hud-mouse-hint"><kbd class="px-1.5 py-0.5 rounded bg-white/15 text-amber-200 font-semibold">Click / Kéo</kbd> Xoay</span>
+        `;
+    this.lastPointerLocked = null;
+
+    if (guardProfile) {
+      this.updateGuardProfile(guardProfile);
+    }
+  }
+
+  public updateGuardProfile(profile: GuardProfile): void {
+    this.guardProfile = profile;
+    const fl = profile.upgrades.flashlightLevel;
+    const range = 36 + fl * 8;
+    this.guardFlashStatEl.textContent = `Lv.${fl} (${range}m)`;
+    this.guardDogStatEl.textContent = profile.upgrades.hasDog
+      ? `✓ Lv.${profile.upgrades.dogLevel}`
+      : 'Chưa có';
+    this.guardGunStatEl.textContent = `Lv.${profile.upgrades.gunLevel}`;
   }
 
   private buildTemplate(): string {
@@ -305,8 +435,17 @@ export class HUD {
         style="background: radial-gradient(circle at center, rgba(16,185,129,0.0) 52%, rgba(6,78,59,0.52) 100%);"
       ></div>
 
-      <!-- Top-Left: Zone + Money, Backpack & Unlocked Tools -->
+      <!-- Golden Dizzy Vignette when Guard Player is Stunned (3.5s) -->
+      <div
+        id="hud-stun-vignette"
+        class="pointer-events-none fixed inset-0 opacity-0 transition-opacity duration-150"
+        style="background: radial-gradient(circle at center, rgba(251,191,36,0.04) 40%, rgba(217,119,6,0.58) 100%);"
+      ></div>
+
+      <!-- Top-Left: Online Pill + Zone + Money, Backpack/Guard Gear -->
       <div class="fixed top-4 left-4 flex flex-col gap-2.5 max-w-[295px]">
+        <div id="hud-online-badge" class="hidden"></div>
+
         <!-- Zone Card -->
         <div class="bg-[#161224]/82 border border-white/15 rounded-2xl px-4 py-2.5 shadow-xl">
           <div class="flex items-center justify-between gap-2">
@@ -319,7 +458,7 @@ export class HUD {
           <p id="hud-zone-sub" class="text-[11px] text-white/65 mt-0.5 pl-4 truncate">Hái tay trực tiếp • Bắp ngô vàng ($15)</p>
         </div>
 
-        <!-- Money, Backpack & Tools Card -->
+        <!-- Money, Backpack & Tools / Guard Patrol Gear Card -->
         <div class="bg-[#161224]/82 border border-white/15 rounded-2xl px-4 py-3 shadow-xl">
           <div class="flex items-center justify-between gap-3">
             <div class="flex items-center gap-1.5">
@@ -331,7 +470,7 @@ export class HUD {
             </div>
 
             <div class="text-right">
-              <div class="text-[10px] uppercase tracking-wider text-white/55 leading-none">Balo</div>
+              <div id="hud-bag-header-label" class="text-[10px] uppercase tracking-wider text-white/55 leading-none">Balo</div>
               <div id="hud-backpack-count" class="font-mono font-bold text-sm text-white leading-tight">0 / 12</div>
             </div>
           </div>
@@ -340,16 +479,35 @@ export class HUD {
             <div id="hud-backpack-bar" class="h-full rounded-full bg-gradient-to-r from-amber-400 to-lime-400 transition-[width] duration-150" style="width: 0%"></div>
           </div>
 
-          <div class="mt-2 pt-2 border-t border-white/10 flex items-center justify-between text-[11px] text-white/80">
-            <span class="flex items-center gap-1"><span class="w-2 h-2 rounded-full bg-yellow-400"></span>Ngô: <strong id="hud-inv-corn" class="font-mono text-white">0</strong></span>
-            <span class="flex items-center gap-1"><span class="w-2 h-2 rounded-full bg-lime-400"></span>Mía: <strong id="hud-inv-cane" class="font-mono text-white">0</strong></span>
-            <span class="flex items-center gap-1"><span class="w-2 h-2 rounded-full bg-emerald-400"></span>Sầu: <strong id="hud-inv-durian" class="font-mono text-white">0</strong></span>
+          <!-- Thief Inventory + Unlocked Tools -->
+          <div id="hud-thief-inv-section">
+            <div class="mt-2 pt-2 border-t border-white/10 flex items-center justify-between text-[11px] text-white/80">
+              <span class="flex items-center gap-1"><span class="w-2 h-2 rounded-full bg-yellow-400"></span>Ngô: <strong id="hud-inv-corn" class="font-mono text-white">0</strong></span>
+              <span class="flex items-center gap-1"><span class="w-2 h-2 rounded-full bg-lime-400"></span>Mía: <strong id="hud-inv-cane" class="font-mono text-white">0</strong></span>
+              <span class="flex items-center gap-1"><span class="w-2 h-2 rounded-full bg-emerald-400"></span>Sầu: <strong id="hud-inv-durian" class="font-mono text-white">0</strong></span>
+            </div>
+
+            <!-- Tool Unlock Status Row -->
+            <div class="mt-2 pt-2 border-t border-white/10 flex items-center justify-between gap-2 text-[10px]">
+              <span id="hud-tool-knife" class="px-2 py-0.5 rounded-md bg-white/5 border border-white/10 text-white/50 font-semibold">🔪 Dao (Mía): 🔒</span>
+              <span id="hud-tool-stick" class="px-2 py-0.5 rounded-md bg-white/5 border border-white/10 text-white/50 font-semibold">🪵 Gậy (Sầu): 🔒</span>
+            </div>
           </div>
 
-          <!-- Tool Unlock Status Row -->
-          <div class="mt-2 pt-2 border-t border-white/10 flex items-center justify-between gap-2 text-[10px]">
-            <span id="hud-tool-knife" class="px-2 py-0.5 rounded-md bg-white/5 border border-white/10 text-white/50 font-semibold">🔪 Dao (Mía): 🔒</span>
-            <span id="hud-tool-stick" class="px-2 py-0.5 rounded-md bg-white/5 border border-white/10 text-white/50 font-semibold">🪵 Gậy (Sầu): 🔒</span>
+          <!-- Guard Patrol Equipment Summary -->
+          <div id="hud-guard-gear-section" class="hidden mt-2 pt-2 border-t border-white/10 space-y-1 text-[11px] text-sky-100/85">
+            <div class="flex items-center justify-between">
+              <span class="text-white/60">🔦 Đèn pin xanh</span>
+              <strong id="hud-guard-flash-stat" class="font-mono text-sky-300">Lv.0 (36m)</strong>
+            </div>
+            <div class="flex items-center justify-between">
+              <span class="text-white/60">🐕 Chó tuần tra</span>
+              <strong id="hud-guard-dog-stat" class="font-mono text-white/65">Chưa có</strong>
+            </div>
+            <div class="flex items-center justify-between">
+              <span class="text-white/60">🔫 Súng bảo vệ</span>
+              <strong id="hud-guard-gun-stat" class="font-mono text-cyan-200">Lv.0</strong>
+            </div>
           </div>
         </div>
       </div>
@@ -386,6 +544,29 @@ export class HUD {
         >
           <span class="text-sm leading-none">🌿</span>
           <span class="text-[11px] font-extrabold tracking-wide text-emerald-200 whitespace-nowrap">ĐANG ẨN NẤP BỤI TO • Né được Bảo vệ (Chó vẫn đánh hơi thấy!)</span>
+        </div>
+
+        <!-- Guard Stunned Warning Banner -->
+        <div
+          id="hud-stun-banner"
+          class="hidden bg-amber-950/95 border-2 border-amber-400 rounded-full px-5 py-2 shadow-[0_0_30px_rgba(251,191,36,0.65)] flex items-center gap-2 animate-pulse"
+        >
+          <span class="text-base leading-none">💫</span>
+          <span id="hud-stun-text" class="text-xs font-black tracking-wider uppercase text-amber-200 whitespace-nowrap">BỊ ĐÁNH CHOÁNG! (3.5s)</span>
+        </div>
+
+        <!-- Guard Directional Acoustic / Flashlight Sensor Alert -->
+        <div
+          id="hud-guard-sensor"
+          class="hidden bg-sky-950/92 border border-sky-400/75 rounded-full px-4 py-1.5 shadow-[0_0_24px_rgba(56,189,248,0.5)] flex items-center gap-2.5 animate-pulse"
+        >
+          <span
+            id="hud-guard-sensor-arrow"
+            class="inline-flex items-center justify-center w-5 h-5 rounded-full bg-sky-400/25 text-sky-200 font-bold text-xs transition-transform duration-75"
+            style="transform: rotate(0deg)"
+          >▲</span>
+          <span id="hud-guard-sensor-label" class="text-xs font-extrabold tracking-wide text-sky-100 whitespace-nowrap">PHÁT HIỆN ĐỘNG TĨNH!</span>
+          <span id="hud-guard-sensor-dist" class="font-mono text-[11px] font-bold text-amber-200">0m</span>
         </div>
 
         <!-- Directional Compass Arrow pointing toward Random Safe Buyer NPC -->
@@ -439,6 +620,14 @@ export class HUD {
               title="Bật / Tắt âm thanh (Phím M)"
             >
               🔊 Âm thanh [M]
+            </button>
+            <button
+              type="button"
+              id="hud-switch-role-btn"
+              class="hidden pointer-events-auto w-full flex items-center justify-center gap-1.5 py-1 px-2 rounded-lg bg-sky-500/20 hover:bg-sky-500/35 border border-sky-400/40 text-[11px] font-sans font-bold text-sky-200 cursor-pointer transition"
+              title="Quay lại màn hình chọn Phe Online"
+            >
+              🔄 Đổi Phe
             </button>
           </div>
         </div>
@@ -529,6 +718,24 @@ export class HUD {
             <span>⚔️ Đánh</span>
             <kbd class="px-1 py-0.5 rounded bg-black/35 text-rose-200 font-mono text-[10px]">Q</kbd>
           </button>
+          <button
+            type="button"
+            id="hud-guard-shoot-btn"
+            class="hidden flex items-center gap-2 px-4 py-1.5 rounded-xl bg-sky-500/30 hover:bg-sky-500/45 border border-sky-300/60 text-sky-100 text-xs font-extrabold cursor-pointer transition shadow-[0_0_16px_rgba(56,189,248,0.3)]"
+            title="Bắn súng bảo vệ (Click chuột trái / Phím Q)"
+          >
+            <span id="hud-guard-shoot-label">🔫 Bắn Súng</span>
+            <kbd class="px-1.5 py-0.5 rounded bg-black/40 text-sky-200 font-mono text-[10px]">Q / Click</kbd>
+          </button>
+          <button
+            type="button"
+            id="hud-guard-shop-btn"
+            class="hidden flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-amber-400/20 hover:bg-amber-400/35 border border-amber-300/50 text-amber-100 text-xs font-extrabold cursor-pointer transition"
+            title="Mở Cửa Hàng Bảo Vệ (Phím B)"
+          >
+            <span>🛒 Trang Bị</span>
+            <kbd class="px-1 py-0.5 rounded bg-black/35 text-amber-200 font-mono text-[10px]">B</kbd>
+          </button>
         </div>
 
         <div class="w-full max-w-xl bg-[#161224]/82 border border-white/15 rounded-2xl px-4 py-3 shadow-2xl grid grid-cols-2 gap-4">
@@ -565,7 +772,7 @@ export class HUD {
           </div>
         </div>
 
-        <div class="bg-[#161224]/72 border border-white/10 rounded-full px-4 py-1.5 text-[11px] text-white/80 flex flex-wrap items-center justify-center gap-x-3 gap-y-1 shadow-lg whitespace-nowrap">
+        <div id="hud-controls-bar" class="bg-[#161224]/72 border border-white/10 rounded-full px-4 py-1.5 text-[11px] text-white/80 flex flex-wrap items-center justify-center gap-x-3 gap-y-1 shadow-lg whitespace-nowrap">
           <span><kbd class="px-1.5 py-0.5 rounded bg-white/15 text-amber-200 font-semibold">WASD</kbd> Đi</span>
           <span><kbd class="px-1.5 py-0.5 rounded bg-white/15 text-amber-200 font-semibold">Shift</kbd> Chạy</span>
           <span><kbd class="px-1.5 py-0.5 rounded bg-white/15 text-sky-300 font-semibold">Space</kbd> Nhảy rào</span>
@@ -663,12 +870,15 @@ export class HUD {
     mapExtent: number,
     safeZoneCenter: { x: number; z: number },
     safeZoneRadius: number,
-    shopOpen: boolean
+    shopOpen: boolean,
+    remotePlayers: RemotePlayerMinimapSnapshot[] = [],
+    guardSensor?: GuardSensorAlert
   ): void {
     this.worldMinX = -mapExtent;
     this.worldMaxX = mapExtent;
     this.worldMinZ = -mapExtent;
     this.worldMaxZ = mapExtent;
+    const isGuard = telemetry.role === 'guard';
     if (this.damageFlashTimer > 0) {
       this.damageFlashTimer = Math.max(0, this.damageFlashTimer - dt);
       this.damageFlashEl.style.opacity = String(
@@ -701,65 +911,119 @@ export class HUD {
     if (telemetry.zone.id !== this.lastZoneId) {
       this.lastZoneId = telemetry.zone.id;
       this.zoneNameEl.textContent = telemetry.zone.name;
-      this.zoneSubEl.textContent = telemetry.zone.subtitle;
+      this.zoneSubEl.textContent = isGuard
+        ? 'Chế độ Tuần Tra • Phát hiện trộm & Bắn súng'
+        : telemetry.zone.subtitle;
       this.zoneDotEl.style.backgroundColor = telemetry.zone.accentColor;
       this.zoneDotEl.style.boxShadow = `0 0 10px ${telemetry.zone.accentColor}`;
-      this.safePillEl.classList.toggle('hidden', !telemetry.zone.isSafe);
+      this.safePillEl.classList.toggle('hidden', isGuard || !telemetry.zone.isSafe);
     }
 
-    // 2. Money, Backpack & Unlocked Tools
-    this.moneyTextEl.textContent = `$${state.money}`;
-    this.backpackCountEl.textContent = `${state.backpackUsed} / ${state.backpackCapacity}`;
-    const bagPct = Math.min(
-      100,
-      (state.backpackUsed / Math.max(1, state.backpackCapacity)) * 100
-    );
-    this.backpackBarEl.style.width = `${bagPct.toFixed(1)}%`;
-    this.backpackBarEl.className =
-      bagPct >= 100
-        ? 'h-full rounded-full bg-gradient-to-r from-rose-500 to-orange-400 transition-[width] duration-150'
-        : 'h-full rounded-full bg-gradient-to-r from-amber-400 to-lime-400 transition-[width] duration-150';
-    this.invCornEl.textContent = String(state.inventory.corn);
-    this.invCaneEl.textContent = String(state.inventory.sugarcane);
-    this.invDurianEl.textContent = String(state.inventory.durian);
-
-    this.toolKnifeBadgeEl.textContent = state.tools.hasKnife
-      ? '🔪 Dao (Mía): ✓'
-      : '🔪 Dao (Mía): 🔒';
-    this.toolKnifeBadgeEl.className = state.tools.hasKnife
-      ? 'px-2 py-0.5 rounded-md bg-emerald-500/20 border border-emerald-400/40 text-emerald-300 font-bold'
-      : 'px-2 py-0.5 rounded-md bg-white/5 border border-white/10 text-white/50 font-semibold';
-
-    this.toolStickBadgeEl.textContent = state.tools.hasStick
-      ? '🪵 Gậy (Sầu): ✓'
-      : '🪵 Gậy (Sầu): 🔒';
-    this.toolStickBadgeEl.className = state.tools.hasStick
-      ? 'px-2 py-0.5 rounded-md bg-emerald-500/20 border border-emerald-400/40 text-emerald-300 font-bold'
-      : 'px-2 py-0.5 rounded-md bg-white/5 border border-white/10 text-white/50 font-semibold';
-
-    // 3. Flashing Detection Reason & Chase Alert Banner
-    const reasonText = formatDetectionReason(danger.detectionReason);
-    if (danger.level === 'chase') {
-      this.dangerBannerEl.classList.remove('hidden');
-      this.dangerBannerEl.className =
-        'bg-rose-950/92 border border-rose-400/75 rounded-full px-4 py-1.5 shadow-[0_0_25px_rgba(244,63,94,0.55)] flex items-center gap-2 animate-pulse';
-      this.dangerTextEl.textContent = `${reasonText} • TRUY ĐUỔI (x${danger.chaseCount})`;
-    } else if (danger.level === 'alert') {
-      this.dangerBannerEl.classList.remove('hidden');
-      this.dangerBannerEl.className =
-        'bg-amber-950/92 border border-amber-400/75 rounded-full px-4 py-1.5 shadow-[0_0_22px_rgba(245,158,11,0.5)] flex items-center gap-2 animate-pulse';
-      this.dangerTextEl.textContent = `${reasonText}`;
+    // 2. Money, Backpack / Guard Patrol Stats
+    if (isGuard) {
+      this.moneyTextEl.textContent = `$${this.guardProfile?.money ?? 0}`;
+      this.backpackCountEl.textContent = '+$10 / 25s';
+      this.backpackBarEl.style.width = '100%';
+      this.backpackBarEl.className =
+        'h-full rounded-full bg-gradient-to-r from-sky-400 to-cyan-300 transition-[width] duration-150';
     } else {
-      this.dangerBannerEl.classList.add('hidden');
+      this.moneyTextEl.textContent = `$${state.money}`;
+      this.backpackCountEl.textContent = `${state.backpackUsed} / ${state.backpackCapacity}`;
+      const bagPct = Math.min(
+        100,
+        (state.backpackUsed / Math.max(1, state.backpackCapacity)) * 100
+      );
+      this.backpackBarEl.style.width = `${bagPct.toFixed(1)}%`;
+      this.backpackBarEl.className =
+        bagPct >= 100
+          ? 'h-full rounded-full bg-gradient-to-r from-rose-500 to-orange-400 transition-[width] duration-150'
+          : 'h-full rounded-full bg-gradient-to-r from-amber-400 to-lime-400 transition-[width] duration-150';
+      this.invCornEl.textContent = String(state.inventory.corn);
+      this.invCaneEl.textContent = String(state.inventory.sugarcane);
+      this.invDurianEl.textContent = String(state.inventory.durian);
+
+      this.toolKnifeBadgeEl.textContent = state.tools.hasKnife
+        ? '🔪 Dao (Mía): ✓'
+        : '🔪 Dao (Mía): 🔒';
+      this.toolKnifeBadgeEl.className = state.tools.hasKnife
+        ? 'px-2 py-0.5 rounded-md bg-emerald-500/20 border border-emerald-400/40 text-emerald-300 font-bold'
+        : 'px-2 py-0.5 rounded-md bg-white/5 border border-white/10 text-white/50 font-semibold';
+
+      this.toolStickBadgeEl.textContent = state.tools.hasStick
+        ? '🪵 Gậy (Sầu): ✓'
+        : '🪵 Gậy (Sầu): 🔒';
+      this.toolStickBadgeEl.className = state.tools.hasStick
+        ? 'px-2 py-0.5 rounded-md bg-emerald-500/20 border border-emerald-400/40 text-emerald-300 font-bold'
+        : 'px-2 py-0.5 rounded-md bg-white/5 border border-white/10 text-white/50 font-semibold';
     }
 
-    // 3b. Large Hiding Bush stealth cover indicator (evades Guard NPCs, NOT Dogs!)
-    const showBushStealth = telemetry.isHiddenInBush && !telemetry.zone.isSafe && !shopOpen;
-    this.bushBannerEl.classList.toggle('hidden', !showBushStealth);
-    this.bushVignetteEl.style.opacity = showBushStealth ? '1' : '0';
+    // 3. Flashing Detection Reason (Thief) OR Directional Sensor + Stun Banner (Guard)
+    const isStunnedNow = telemetry.stunRemaining > 0.05;
+    this.stunBannerEl.classList.toggle('hidden', !isStunnedNow);
+    this.stunVignetteEl.style.opacity = isStunnedNow ? '1' : '0';
+    if (isStunnedNow) {
+      this.stunTextEl.textContent = `BỊ ĐÁNH CHOÁNG! Khóa di chuyển & bắn (${telemetry.stunRemaining.toFixed(1)}s)`;
+    }
 
-    // 4. Directional Compass Arrow pointing toward Random Safe Buyer NPC
-    if (telemetry.zone.isSafe || shopOpen) {
+    if (isGuard) {
+      this.dangerBannerEl.classList.add('hidden');
+      this.bushBannerEl.classList.add('hidden');
+      this.bushVignetteEl.style.opacity = '0';
+
+      if (guardSensor?.active && !shopOpen) {
+        const toX = guardSensor.targetX - telemetry.position.x;
+        const toZ = guardSensor.targetZ - telemetry.position.z;
+        const camFwdX = -Math.sin(telemetry.yaw);
+        const camFwdZ = -Math.cos(telemetry.yaw);
+        const camRightX = Math.cos(telemetry.yaw);
+        const camRightZ = -Math.sin(telemetry.yaw);
+        const angleDeg =
+          (Math.atan2(toX * camRightX + toZ * camRightZ, toX * camFwdX + toZ * camFwdZ) * 180) /
+          Math.PI;
+
+        this.guardSensorEl.classList.remove('hidden');
+        this.guardSensorArrowEl.style.transform = `rotate(${angleDeg.toFixed(1)}deg)`;
+        this.guardSensorLabelEl.textContent = guardSensor.label;
+        this.guardSensorDistEl.textContent = `${guardSensor.distance}m`;
+
+        if (guardSensor.kind === 'thief_seen') {
+          this.guardSensorEl.className =
+            'bg-rose-950/92 border border-rose-400/80 rounded-full px-4 py-1.5 shadow-[0_0_24px_rgba(244,63,94,0.55)] flex items-center gap-2.5 animate-pulse';
+        } else if (guardSensor.kind === 'harvest_noise') {
+          this.guardSensorEl.className =
+            'bg-amber-950/92 border border-amber-400/80 rounded-full px-4 py-1.5 shadow-[0_0_24px_rgba(245,158,11,0.5)] flex items-center gap-2.5 animate-pulse';
+        } else {
+          this.guardSensorEl.className =
+            'bg-sky-950/92 border border-sky-400/75 rounded-full px-4 py-1.5 shadow-[0_0_24px_rgba(56,189,248,0.5)] flex items-center gap-2.5 animate-pulse';
+        }
+      } else {
+        this.guardSensorEl.classList.add('hidden');
+      }
+    } else {
+      this.guardSensorEl.classList.add('hidden');
+      const reasonText = formatDetectionReason(danger.detectionReason);
+      if (danger.level === 'chase') {
+        this.dangerBannerEl.classList.remove('hidden');
+        this.dangerBannerEl.className =
+          'bg-rose-950/92 border border-rose-400/75 rounded-full px-4 py-1.5 shadow-[0_0_25px_rgba(244,63,94,0.55)] flex items-center gap-2 animate-pulse';
+        this.dangerTextEl.textContent = `${reasonText} • TRUY ĐUỔI (x${danger.chaseCount})`;
+      } else if (danger.level === 'alert') {
+        this.dangerBannerEl.classList.remove('hidden');
+        this.dangerBannerEl.className =
+          'bg-amber-950/92 border border-amber-400/75 rounded-full px-4 py-1.5 shadow-[0_0_22px_rgba(245,158,11,0.5)] flex items-center gap-2 animate-pulse';
+        this.dangerTextEl.textContent = `${reasonText}`;
+      } else {
+        this.dangerBannerEl.classList.add('hidden');
+      }
+
+      // 3b. Large Hiding Bush stealth cover indicator (evades Guard NPCs, NOT Dogs!)
+      const showBushStealth = telemetry.isHiddenInBush && !telemetry.zone.isSafe && !shopOpen;
+      this.bushBannerEl.classList.toggle('hidden', !showBushStealth);
+      this.bushVignetteEl.style.opacity = showBushStealth ? '1' : '0';
+    }
+
+    // 4. Directional Compass Arrow pointing toward Random Safe Buyer NPC (Thief only)
+    if (isGuard || telemetry.zone.isSafe || shopOpen) {
       this.safeCompassEl.classList.add('hidden');
     } else {
       const toSafeX = safeZoneCenter.x - telemetry.position.x;
@@ -795,8 +1059,8 @@ export class HUD {
       }
     }
 
-    // 5. Buyer Safe Zone Shop Prompt
-    if (telemetry.zone.isSafe && !shopOpen) {
+    // 5. Buyer Safe Zone Shop Prompt (Thief only)
+    if (!isGuard && telemetry.zone.isSafe && !shopOpen) {
       this.shopPromptEl.classList.remove('hidden');
       this.shopPromptTitleEl.textContent = '[E] / [B] Người Thu Mua (Khu An Toàn)';
       this.shopPromptSubEl.textContent =
@@ -807,9 +1071,9 @@ export class HUD {
       this.shopPromptEl.classList.add('hidden');
     }
 
-    // 6. Harvest Prompt & Tool Lock Banner
+    // 6. Harvest Prompt & Tool Lock Banner (Thief only)
     const hp = telemetry.harvestPrompt;
-    if (hp.kind === 'none' || shopOpen) {
+    if (isGuard || hp.kind === 'none' || shopOpen) {
       this.harvestBoxEl.classList.add('hidden');
     } else {
       this.harvestBoxEl.classList.remove('hidden');
@@ -848,31 +1112,55 @@ export class HUD {
       }
     }
 
-    // 7. Weapon Switch Hotbar (appears automatically once player buys Dao and/or Gậy!)
-    const hasAnyWeapon = state.tools.hasKnife || state.tools.hasStick;
-    if (!hasAnyWeapon || shopOpen) {
-      this.weaponBarEl.classList.add('hidden');
+    // 7. Weapon / Guard Gun Action Hotbar
+    if (isGuard) {
+      this.weaponBarEl.classList.toggle('hidden', shopOpen);
+      this.slotKnifeBtnEl.classList.add('hidden');
+      this.slotStickBtnEl.classList.add('hidden');
+      this.attackBtnEl.classList.add('hidden');
+      this.guardShootBtnEl.classList.remove('hidden');
+      this.guardShopBtnEl.classList.remove('hidden');
+
+      const reloading = telemetry.gunCooldownRatio > 0.01;
+      const stunned = telemetry.stunRemaining > 0.05;
+      this.guardShootLabelEl.textContent = stunned
+        ? `💫 Choáng (${telemetry.stunRemaining.toFixed(1)}s)`
+        : reloading
+          ? `⏳ Nạp đạn (${Math.round((1 - telemetry.gunCooldownRatio) * 100)}%)`
+          : '🔫 Bắn Súng';
+      this.guardShootBtnEl.className = stunned
+        ? 'flex items-center gap-2 px-4 py-1.5 rounded-xl bg-amber-500/20 border border-amber-400/50 text-amber-200 text-xs font-bold cursor-not-allowed transition'
+        : reloading
+          ? 'flex items-center gap-2 px-4 py-1.5 rounded-xl bg-white/10 border border-white/20 text-white/60 text-xs font-bold cursor-wait transition'
+          : 'flex items-center gap-2 px-4 py-1.5 rounded-xl bg-sky-500/30 hover:bg-sky-500/45 border border-sky-300/65 text-sky-100 text-xs font-extrabold cursor-pointer transition shadow-[0_0_16px_rgba(56,189,248,0.32)]';
     } else {
-      this.weaponBarEl.classList.remove('hidden');
+      this.guardShootBtnEl.classList.add('hidden');
+      this.guardShopBtnEl.classList.add('hidden');
+      const hasAnyWeapon = state.tools.hasKnife || state.tools.hasStick;
+      if (!hasAnyWeapon || shopOpen) {
+        this.weaponBarEl.classList.add('hidden');
+      } else {
+        this.weaponBarEl.classList.remove('hidden');
 
-      const knifeActive = state.equippedWeapon === 'knife';
-      const stickActive = state.equippedWeapon === 'stick';
+        const knifeActive = state.equippedWeapon === 'knife';
+        const stickActive = state.equippedWeapon === 'stick';
 
-      this.slotKnifeBtnEl.classList.toggle('hidden', !state.tools.hasKnife);
-      if (state.tools.hasKnife) {
-        this.slotKnifeBtnEl.className = knifeActive
-          ? 'flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-amber-400/25 border-2 border-amber-300 text-amber-100 text-xs font-extrabold shadow-[0_0_14px_rgba(251,191,36,0.45)] cursor-pointer transition'
-          : 'flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white/5 hover:bg-white/15 border border-white/15 text-white/75 text-xs font-bold cursor-pointer transition';
+        this.slotKnifeBtnEl.classList.toggle('hidden', !state.tools.hasKnife);
+        if (state.tools.hasKnife) {
+          this.slotKnifeBtnEl.className = knifeActive
+            ? 'flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-amber-400/25 border-2 border-amber-300 text-amber-100 text-xs font-extrabold shadow-[0_0_14px_rgba(251,191,36,0.45)] cursor-pointer transition'
+            : 'flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white/5 hover:bg-white/15 border border-white/15 text-white/75 text-xs font-bold cursor-pointer transition';
+        }
+
+        this.slotStickBtnEl.classList.toggle('hidden', !state.tools.hasStick);
+        if (state.tools.hasStick) {
+          this.slotStickBtnEl.className = stickActive
+            ? 'flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-emerald-400/25 border-2 border-emerald-300 text-emerald-100 text-xs font-extrabold shadow-[0_0_14px_rgba(52,211,153,0.45)] cursor-pointer transition'
+            : 'flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white/5 hover:bg-white/15 border border-white/15 text-white/75 text-xs font-bold cursor-pointer transition';
+        }
+
+        this.attackBtnEl.classList.toggle('hidden', state.equippedWeapon === 'none');
       }
-
-      this.slotStickBtnEl.classList.toggle('hidden', !state.tools.hasStick);
-      if (state.tools.hasStick) {
-        this.slotStickBtnEl.className = stickActive
-          ? 'flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-emerald-400/25 border-2 border-emerald-300 text-emerald-100 text-xs font-extrabold shadow-[0_0_14px_rgba(52,211,153,0.45)] cursor-pointer transition'
-          : 'flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white/5 hover:bg-white/15 border border-white/15 text-white/75 text-xs font-bold cursor-pointer transition';
-      }
-
-      this.attackBtnEl.classList.toggle('hidden', state.equippedWeapon === 'none');
     }
 
     // 8. HP & Stamina
@@ -901,20 +1189,33 @@ export class HUD {
     this.sprintBadgeEl.classList.toggle('hidden', !telemetry.isSprinting);
     this.exhaustedBadgeEl.classList.toggle('hidden', !telemetry.isExhausted);
 
-    // 8. Flashlight badge & Crosshair
-    this.flashlightBadgeEl.textContent = telemetry.isFlashlightOn
-      ? '🔦 Đèn [F]: BẬT 36m'
-      : '🌑 Đèn [F]: TẮT';
-    this.flashlightBadgeEl.className = telemetry.isFlashlightOn
-      ? 'w-full flex items-center justify-center gap-1 py-1 px-2 rounded-lg bg-amber-400/20 border border-amber-300/45 text-[11px] font-sans font-bold text-amber-200 whitespace-nowrap'
-      : 'w-full flex items-center justify-center gap-1 py-1 px-2 rounded-lg bg-white/5 border border-white/15 text-[11px] font-sans font-semibold text-white/55 whitespace-nowrap';
+    // 8b. Flashlight badge (dynamic range + Guard cyan theme) & Crosshair
+    const rangeM = Math.round(telemetry.flashlightRange);
+    if (isGuard) {
+      this.flashlightBadgeEl.textContent = telemetry.isFlashlightOn
+        ? `🔦 Đèn xanh [F]: BẬT ${rangeM}m`
+        : '🌑 Đèn xanh [F]: TẮT';
+      this.flashlightBadgeEl.className = telemetry.isFlashlightOn
+        ? 'w-full flex items-center justify-center gap-1 py-1 px-2 rounded-lg bg-sky-400/20 border border-sky-300/50 text-[11px] font-sans font-bold text-sky-200 whitespace-nowrap'
+        : 'w-full flex items-center justify-center gap-1 py-1 px-2 rounded-lg bg-white/5 border border-white/15 text-[11px] font-sans font-semibold text-white/55 whitespace-nowrap';
+    } else {
+      this.flashlightBadgeEl.textContent = telemetry.isFlashlightOn
+        ? `🔦 Đèn [F]: BẬT ${rangeM}m`
+        : '🌑 Đèn [F]: TẮT';
+      this.flashlightBadgeEl.className = telemetry.isFlashlightOn
+        ? 'w-full flex items-center justify-center gap-1 py-1 px-2 rounded-lg bg-amber-400/20 border border-amber-300/45 text-[11px] font-sans font-bold text-amber-200 whitespace-nowrap'
+        : 'w-full flex items-center justify-center gap-1 py-1 px-2 rounded-lg bg-white/5 border border-white/15 text-[11px] font-sans font-semibold text-white/55 whitespace-nowrap';
+    }
 
     this.crosshairEl.style.opacity = telemetry.pointerLocked && !shopOpen ? '1' : '0';
     if (this.lastPointerLocked !== telemetry.pointerLocked) {
       this.lastPointerLocked = telemetry.pointerLocked;
-      this.mouseHintEl.innerHTML = telemetry.pointerLocked
-        ? `<kbd class="px-1.5 py-0.5 rounded bg-white/15 text-emerald-300 font-semibold">ESC</kbd> Mở chuột`
-        : `<kbd class="px-1.5 py-0.5 rounded bg-white/15 text-amber-200 font-semibold">Click / Kéo</kbd> Xoay`;
+      const mouseHint = document.getElementById('hud-mouse-hint');
+      if (mouseHint) {
+        mouseHint.innerHTML = telemetry.pointerLocked
+          ? `<kbd class="px-1.5 py-0.5 rounded bg-white/15 text-emerald-300 font-semibold">ESC</kbd> Mở chuột`
+          : `<kbd class="px-1.5 py-0.5 rounded bg-white/15 text-amber-200 font-semibold">Click / Kéo</kbd> Xoay`;
+      }
     }
 
     // 9. Stats
@@ -928,25 +1229,38 @@ export class HUD {
           : 'text-rose-400';
     if (this.statFpsEl.className !== fpsCls) this.statFpsEl.className = fpsCls;
     this.statCallsEl.textContent = String(stats.drawCalls);
-    this.statGuardsEl.textContent =
-      danger.chaseCount > 0
-        ? `${danger.chaseCount}/${totalGuards} ĐUỔI`
-        : danger.alertCount > 0
-          ? `${danger.alertCount}/${totalGuards} CẢNH BÁO`
-          : '16 Vàng · 8 Xanh';
-    this.statGuardsEl.className =
-      danger.chaseCount > 0
-        ? 'text-rose-400 font-bold truncate'
-        : danger.alertCount > 0
-          ? 'text-amber-300 font-bold truncate'
-          : 'text-sky-300 truncate';
+
+    if (this.sessionMode === 'online') {
+      const onlineTotal = remotePlayers.length + 1;
+      if (!isGuard && danger.chaseCount > 0) {
+        this.statGuardsEl.textContent = `${danger.chaseCount} AI ĐUỔI`;
+        this.statGuardsEl.className = 'text-rose-400 font-bold truncate';
+      } else {
+        this.statGuardsEl.textContent = `🌐 ${onlineTotal} Online · ${totalGuards} AI`;
+        this.statGuardsEl.className = 'text-emerald-300 font-bold truncate';
+      }
+    } else {
+      this.statGuardsEl.textContent =
+        danger.chaseCount > 0
+          ? `${danger.chaseCount}/${totalGuards} ĐUỔI`
+          : danger.alertCount > 0
+            ? `${danger.alertCount}/${totalGuards} CẢNH BÁO`
+            : '16 Vàng · 8 Xanh';
+      this.statGuardsEl.className =
+        danger.chaseCount > 0
+          ? 'text-rose-400 font-bold truncate'
+          : danger.alertCount > 0
+            ? 'text-amber-300 font-bold truncate'
+            : 'text-sky-300 truncate';
+    }
     this.statPosEl.textContent = `${Math.round(telemetry.position.x)}, ${Math.round(telemetry.position.z)}`;
 
-    // 10. Dynamic 4x4 Interwoven 2D Minimap (including Field-Edge Hiding Bushes, Stunned Guards & Guard Dogs!)
+    // 10. Dynamic 4x4 Interwoven 2D Minimap (including Remote Players, Field-Edge Hiding Bushes, Stunned Guards & Dogs!)
     this.renderMinimap(
       telemetry,
       guards,
       dogs,
+      remotePlayers,
       fieldPatches,
       hidingBushes,
       safeZoneCenter,
@@ -1045,6 +1359,7 @@ export class HUD {
     telemetry: PlayerTelemetry,
     guards: NPCSnapshot[],
     dogs: DogSnapshot[],
+    remotePlayers: RemotePlayerMinimapSnapshot[],
     fieldPatches: FieldPatch[],
     hidingBushes: HidingBush[],
     safeZoneCenter: { x: number; z: number },
@@ -1121,17 +1436,24 @@ export class HUD {
       ctx.stroke();
     }
 
-    // Draw Companion Guard Dogs on Minimap (orange diamond, red when chasing, yellow ring when STUNNED!)
+    // Draw Companion Guard Dogs + Player-Owned Dogs on Minimap (cyan ring for your own dog, yellow ring when STUNNED!)
     for (let i = 0; i < dogs.length; i++) {
       const d = dogs[i];
       const dx = this.worldToMapX(d.x);
       const dy = this.worldToMapY(d.z);
+      const isOwnDog = d.id === 'local_player_dog';
 
       if (d.state === 'STUNNED') {
         ctx.beginPath();
         ctx.arc(dx, dy, 4.8, 0, Math.PI * 2);
         ctx.strokeStyle = '#fde047';
         ctx.lineWidth = 1.4;
+        ctx.stroke();
+      } else if (isOwnDog) {
+        ctx.beginPath();
+        ctx.arc(dx, dy, 5.2, 0, Math.PI * 2);
+        ctx.strokeStyle = '#38bdf8';
+        ctx.lineWidth = 1.3;
         ctx.stroke();
       }
 
@@ -1143,15 +1465,77 @@ export class HUD {
           ? '#fde047'
           : d.state === 'CHASE'
             ? '#ff2e4c'
-            : '#fb923c';
-      ctx.fillRect(-2.1, -2.1, 4.2, 4.2);
-      ctx.strokeStyle = '#120d1a';
-      ctx.lineWidth = 0.85;
-      ctx.strokeRect(-2.1, -2.1, 4.2, 4.2);
+            : isOwnDog
+              ? '#38bdf8'
+              : '#fb923c';
+      ctx.fillRect(-2.3, -2.3, 4.6, 4.6);
+      ctx.strokeStyle = isOwnDog ? '#ffffff' : '#120d1a';
+      ctx.lineWidth = 0.9;
+      ctx.strokeRect(-2.3, -2.3, 4.6, 4.6);
       ctx.restore();
     }
 
-    // Player 36m Flashlight Beam Preview on Minimap (shows beam-clash reach clearly!)
+    // Draw Online Remote Players on Minimap
+    // Guard View: Teammate Guards always visible; Remote Thieves ONLY visible if NOT hidden in bush AND (flashlight ON / spotted / harvesting noise)!
+    // Thief View: Remote Guards visible (with cyan cone); Remote Thief teammates visible as amber-green dots!
+    for (let i = 0; i < remotePlayers.length; i++) {
+      const r = remotePlayers[i];
+      const rx = this.worldToMapX(r.x);
+      const ry = this.worldToMapY(r.z);
+      const heading = Math.atan2(Math.cos(r.yaw), Math.sin(r.yaw));
+
+      if (r.role === 'guard') {
+        if (r.isFlashlightOn) {
+          const rConePx = r.flashlightRange * scaleX;
+          ctx.beginPath();
+          ctx.moveTo(rx, ry);
+          ctx.arc(rx, ry, rConePx, heading - r.flashlightHalfAngle, heading + r.flashlightHalfAngle);
+          ctx.closePath();
+          ctx.fillStyle = 'rgba(56, 189, 248, 0.24)';
+          ctx.fill();
+        }
+        ctx.beginPath();
+        ctx.arc(rx, ry, 3.6, 0, Math.PI * 2);
+        ctx.fillStyle = '#38bdf8';
+        ctx.fill();
+        ctx.strokeStyle = '#ffffff';
+        ctx.lineWidth = 1.25;
+        ctx.stroke();
+      } else {
+        // Remote Thief
+        if (telemetry.role === 'guard') {
+          const revealToGuard =
+            !r.isHiddenInBush && (r.isFlashlightOn || r.isSpotted || r.isHarvestingNoise);
+          if (!revealToGuard) continue;
+
+          if (r.isHarvestingNoise) {
+            ctx.beginPath();
+            ctx.arc(rx, ry, 6.8, 0, Math.PI * 2);
+            ctx.strokeStyle = 'rgba(251, 191, 36, 0.85)';
+            ctx.lineWidth = 1.4;
+            ctx.stroke();
+          }
+          ctx.beginPath();
+          ctx.arc(rx, ry, 3.5, 0, Math.PI * 2);
+          ctx.fillStyle = '#f43f5e';
+          ctx.fill();
+          ctx.strokeStyle = '#fde047';
+          ctx.lineWidth = 1.2;
+          ctx.stroke();
+        } else {
+          // Fellow Thief teammate
+          ctx.beginPath();
+          ctx.arc(rx, ry, 3.1, 0, Math.PI * 2);
+          ctx.fillStyle = '#fbbf24';
+          ctx.fill();
+          ctx.strokeStyle = '#34d399';
+          ctx.lineWidth = 1.1;
+          ctx.stroke();
+        }
+      }
+    }
+
+    // Local Player Dynamic Flashlight Beam Preview on Minimap (36m Thief warm OR 36..76m Guard cyan!)
     const px = this.worldToMapX(telemetry.position.x);
     const py = this.worldToMapY(telemetry.position.z);
     const camFwdX = -Math.sin(telemetry.yaw);
@@ -1159,13 +1543,16 @@ export class HUD {
     const playerHeading = Math.atan2(camFwdZ, camFwdX);
 
     if (telemetry.isFlashlightOn) {
-      const pBeamPx = 36 * scaleX;
-      const pHalfFov = (22 * Math.PI) / 180;
+      const pBeamPx = telemetry.flashlightRange * scaleX;
+      const pHalfFov = telemetry.flashlightHalfAngle;
       ctx.beginPath();
       ctx.moveTo(px, py);
       ctx.arc(px, py, pBeamPx, playerHeading - pHalfFov, playerHeading + pHalfFov);
       ctx.closePath();
-      ctx.fillStyle = 'rgba(255, 248, 210, 0.14)';
+      ctx.fillStyle =
+        telemetry.role === 'guard'
+          ? 'rgba(125, 211, 252, 0.22)'
+          : 'rgba(255, 248, 210, 0.14)';
       ctx.fill();
     }
 
@@ -1181,7 +1568,7 @@ export class HUD {
     ctx.closePath();
     ctx.fillStyle = '#ffffff';
     ctx.fill();
-    ctx.strokeStyle = '#0ea5e9';
+    ctx.strokeStyle = telemetry.role === 'guard' ? '#38bdf8' : '#f59e0b';
     ctx.lineWidth = 1.3;
     ctx.stroke();
     ctx.restore();

@@ -69,6 +69,23 @@ export class Engine {
   }
 
   /**
+   * Adjusts night fog & camera far plane dynamically (e.g. when a Guard upgrades
+   * their flashlight from 36m up to 76m so the extended beam isn't clipped by fog).
+   */
+  public setNightVisibilityRange(flashlightRange: number): void {
+    const fogFar = Math.max(44, flashlightRange + 10);
+    const camFar = fogFar + 14;
+    if (this.scene.fog instanceof THREE.Fog) {
+      this.scene.fog.near = 6;
+      this.scene.fog.far = fogFar;
+    }
+    if (Math.abs(this.camera.far - camFar) > 0.5) {
+      this.camera.far = camFar;
+      this.camera.updateProjectionMatrix();
+    }
+  }
+
+  /**
    * Kept as a clean hook for Engine callers (shadows in night mode are cast dynamically
    * by the player's flashlight SpotLight).
    */

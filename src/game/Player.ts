@@ -1,7 +1,10 @@
 import * as THREE from 'three';
-import type { CropNode, EquippedWeapon, HarvestPromptState, PlayerTelemetry } from '../types';
+import type { CropNode, CropType, EquippedWeapon, HarvestPromptState, PlayerTelemetry } from '../types';
+import type { GuardUpgrades, PlayerRole } from '../network/ApiClient';
+import { getSavedCharacterFileName } from './CharacterCatalog';
 import { CROP_CONFIGS, type GameState } from './GameState';
-import { ProceduralAssets, type HumanoidRig } from './ProceduralAssets';
+import { ModelLoader, type LoadedCharacterInstance } from './ModelLoader';
+import { ProceduralAssets, type HumanoidRig, type NPCRig } from './ProceduralAssets';
 import type { WorldBuilder } from './WorldBuilder';
 
 interface DustParticle {
@@ -17,6 +20,15 @@ interface DustParticle {
   size: number;
 }
 
+interface LocalGuardBullet {
+  active: boolean;
+  mesh: THREE.Group;
+  position: THREE.Vector3;
+  velocity: THREE.Vector3;
+  age: number;
+  maxAge: number;
+}
+
 export interface PlayerCallbacks {
   onFootstep?: (isSprinting: boolean) => void;
   onShopInteract?: () => void;
@@ -24,6 +36,7 @@ export interface PlayerCallbacks {
   onJump?: () => void;
   onHarvestRustle?: () => void;
   onHarvestBlocked?: (message: string) => void;
+  onCropHarvested?: (cropId: string, cropType: CropType) => void;
   onWeaponSwitch?: (weapon: EquippedWeapon) => void;
   onMeleeAttack?: (
     origin: THREE.Vector3,
@@ -33,20 +46,50 @@ export interface PlayerCallbacks {
     knockback: number,
     weapon: 'knife' | 'stick'
   ) => void;
+  onGuardShoot?: (
+    origin: { x: number; y: number; z: number },
+    dir: { x: number; y: number; z: number },
+    speed: number
+  ) => void;
 }
 
 export class Player {
-  public readonly rig: HumanoidRig;
+  public rig: HumanoidRig;
+  private readonly thiefRig: HumanoidRig;
+  private guardRig: NPCRig | null = null;
+  public role: PlayerRole = 'thief';
+  private guardUpgrades: GuardUpgrades = {
+    flashlightLevel: 0,
+    hasDog: false,
+    dogLevel: 0,
+    bootsLevel: 0,
+    gunLevel: 0,
+  };
+  private stunTimer = 0;
+
+  // Custom .gltf player character + AnimationMixer + equipped tool props
+  private selectedModelFile: string = getSavedCharacterFileName();
+  private gltfCharacter: LoadedCharacterInstance | null = null;
+  private modelLoadSeq = 0;
+  private readonly gltfPropsGroup = new THREE.Group();
+  private readonly gltfProps: {
+    knife: THREE.Mesh;
+    stick: THREE.Mesh;
+    gun: THREE.Mesh;
+    flashlight: THREE.Mesh;
+  };
+  private readonly gltfStunHalo: THREE.Group;
+
   public readonly position: THREE.Vector3;
   public readonly collisionRadius = 0.45;
 
-  // Public night vision, flashlight & bush stealth state (DOUBLED range: 36m, 22° half-cone)
+  // Public night vision, flashlight & bush stealth state (Thief: 36m/22°, Guard: 36..76m / 22..32°)
   public isFlashlightOn = true;
   public isHiddenInBush = false;
   public readonly flashlightDirection = new THREE.Vector3(0, 0, -1);
   public readonly flashlightOrigin = new THREE.Vector3();
-  public readonly flashlightRange = 36;
-  public readonly flashlightHalfAngle = THREE.MathUtils.degToRad(22);
+  public flashlightRange = 36;
+  public flashlightHalfAngle = THREE.MathUtils.degToRad(22);
 
   private readonly ambientFootLight: THREE.PointLight;
   private readonly flashlight: THREE.SpotLight;
@@ -87,13 +130,24 @@ export class Player {
   private animPhase = 0;
   private idleTime = 0;
 
-  // Melee combat state (Knife [1] / Stick [2] to stun Guard Dogs)
+  // Melee combat state (Thief Knife [1] / Stick [2])
   private attackTimer = 0;
   private readonly attackDuration = 0.28;
   private attackCooldown = 0;
   private readonly slashArcMesh: THREE.Mesh;
   private readonly slashArcMat: THREE.MeshBasicMaterial;
   private readonly attackForwardVec = new THREE.Vector3();
+
+  // Guard ranged gun state (pooled fast cyan-white tracer bolts, zero per-shot allocations)
+  private gunCooldown = 0;
+  private gunMaxCooldown = 1.2;
+  private gunAimTimer = 0;
+  private readonly bulletRoot = new THREE.Group();
+  private readonly localBullets: LocalGuardBullet[] = [];
+  private readonly upAxis = new THREE.Vector3(0, 1, 0);
+  private readonly bulletQuat = new THREE.Quaternion();
+  private readonly shotDir = new THREE.Vector3();
+  private readonly shotOrigin = new THREE.Vector3();
 
   // Smooth Third-Person Orbit Camera state
   private targetYaw = 0.14;
@@ -152,7 +206,8 @@ export class Player {
     private readonly gameState: GameState,
     private readonly callbacks: PlayerCallbacks = {}
   ) {
-    this.rig = ProceduralAssets.createPlayerModel();
+    this.thiefRig = ProceduralAssets.createPlayerModel();
+    this.rig = this.thiefRig;
     this.position = this.world.playerSpawn.clone();
 
     // Orient player & initial camera slightly toward the Buyer NPC's warm lantern inside the corn forest
@@ -240,9 +295,231 @@ export class Player {
     this.slashArcMesh.visible = false;
     this.rig.group.add(this.slashArcMesh);
 
+    this.initLocalBulletPool(12);
+    this.scene.add(this.bulletRoot);
+
+    this.gltfProps = ProceduralAssets.createGltfWeaponProps();
+    this.gltfPropsGroup.position.set(-0.34, 1.06, 0.3);
+    this.gltfPropsGroup.add(
+      this.gltfProps.knife,
+      this.gltfProps.stick,
+      this.gltfProps.gun,
+      this.gltfProps.flashlight
+    );
+    this.gltfPropsGroup.visible = false;
+    this.rig.group.add(this.gltfPropsGroup);
+
+    this.gltfStunHalo = ProceduralAssets.createStunHalo(2.02);
+    this.rig.group.add(this.gltfStunHalo);
+
     this.syncEquippedWeaponMesh();
+    this.setCharacterModel(this.selectedModelFile);
     this.bindInputs();
     this.updateCamera(1); // Snap camera cleanly on frame 0
+    this.updateFlashlight();
+  }
+
+  private initLocalBulletPool(count: number): void {
+    const coreGeo = new THREE.CapsuleGeometry(0.055, 0.62, 3, 6);
+    const coreMat = new THREE.MeshBasicMaterial({ color: 0xe0f2fe });
+    const glowGeo = new THREE.CapsuleGeometry(0.11, 0.72, 3, 6);
+    const glowMat = new THREE.MeshBasicMaterial({
+      color: 0x38bdf8,
+      transparent: true,
+      opacity: 0.52,
+      depthWrite: false,
+    });
+    for (let i = 0; i < count; i++) {
+      const g = new THREE.Group();
+      g.visible = false;
+      g.add(new THREE.Mesh(coreGeo, coreMat));
+      g.add(new THREE.Mesh(glowGeo, glowMat));
+      this.bulletRoot.add(g);
+      this.localBullets.push({
+        active: false,
+        mesh: g,
+        position: new THREE.Vector3(),
+        velocity: new THREE.Vector3(),
+        age: 0,
+        maxAge: 1.5,
+      });
+    }
+  }
+
+  public getCharacterYaw(): number {
+    return this.characterYaw;
+  }
+
+  public getCharacterModel(): string {
+    return this.selectedModelFile;
+  }
+
+  public setCharacterModel(fileName: string): void {
+    this.selectedModelFile = fileName;
+    const seq = ++this.modelLoadSeq;
+
+    void ModelLoader.loadCharacterInstance(fileName, {
+      targetHeight: 1.72,
+      castShadow: true,
+      receiveShadow: true,
+    }).then((inst) => {
+      if (seq !== this.modelLoadSeq) {
+        inst?.dispose();
+        return;
+      }
+
+      if (this.gltfCharacter) {
+        this.gltfCharacter.root.parent?.remove(this.gltfCharacter.root);
+        this.gltfCharacter.dispose();
+        this.gltfCharacter = null;
+      }
+
+      if (inst) {
+        this.gltfCharacter = inst;
+        this.rig.bodyPivot.visible = false;
+        this.rig.group.add(inst.root);
+        this.gltfPropsGroup.visible = true;
+        this.syncEquippedWeaponMesh();
+      } else {
+        // Clean fallback to procedural rig on load error
+        this.rig.bodyPivot.visible = true;
+        this.gltfPropsGroup.visible = false;
+      }
+    });
+  }
+
+  public isStunned(): boolean {
+    return this.stunTimer > 0;
+  }
+
+  public getStunRemaining(): number {
+    return this.stunTimer;
+  }
+
+  public applyStun(durationSec: number): void {
+    this.stunTimer = Math.max(this.stunTimer, durationSec);
+    this.cancelHarvest();
+    this.isSprinting = false;
+    this.isMoving = false;
+    this.currentSpeed = 0;
+    if (this.guardRig) {
+      this.guardRig.stunHalo.visible = true;
+    }
+  }
+
+  public updateGuardUpgrades(guardUpgrades: GuardUpgrades): void {
+    this.guardUpgrades = { ...guardUpgrades };
+    if (this.role !== 'guard') return;
+    const fl = this.guardUpgrades.flashlightLevel;
+    this.flashlightRange = 36 + fl * 8;
+    this.flashlightHalfAngle = THREE.MathUtils.degToRad(22 + fl * 2);
+    this.gunMaxCooldown = Math.max(0.75, 1.2 - this.guardUpgrades.gunLevel * 0.09);
+    this.flashlight.intensity = 112 + fl * 14;
+    this.flashlight.distance = this.flashlightRange;
+    this.flashlight.angle = this.flashlightHalfAngle;
+    this.flashlight.shadow.camera.far = Math.min(78, this.flashlightRange + 1);
+    this.flashlight.shadow.camera.updateProjectionMatrix();
+    this.gameState.stamina = Math.min(this.getMaxStamina(), this.gameState.stamina + 20);
+    this.updateFlashlight();
+  }
+
+  public getMaxStamina(): number {
+    if (this.role === 'guard') {
+      return 100 + this.guardUpgrades.bootsLevel * 20;
+    }
+    return this.gameState.getMaxStamina();
+  }
+
+  public setRole(role: PlayerRole, guardUpgrades?: GuardUpgrades): void {
+    this.role = role;
+    if (guardUpgrades) {
+      this.guardUpgrades = { ...guardUpgrades };
+    }
+
+    if (role === 'guard' && !this.guardRig) {
+      this.guardRig = ProceduralAssets.createNPCModel('patrol_blue');
+    }
+
+    const nextRig = role === 'guard' ? this.guardRig! : this.thiefRig;
+    if (nextRig !== this.rig) {
+      this.scene.remove(this.rig.group);
+      this.rig = nextRig;
+      this.rig.group.add(this.ambientFootLight);
+      this.rig.group.add(this.slashArcMesh);
+      this.rig.group.add(this.gltfPropsGroup);
+      this.rig.group.add(this.gltfStunHalo);
+      if (this.gltfCharacter) {
+        this.rig.bodyPivot.visible = false;
+        this.rig.group.add(this.gltfCharacter.root);
+      } else {
+        this.rig.bodyPivot.visible = true;
+      }
+      this.rig.group.position.copy(this.position);
+      this.rig.group.rotation.y = this.characterYaw;
+      this.scene.add(this.rig.group);
+    }
+
+    this.cancelHarvest();
+    this.world.setHighlightedCrop(null, false);
+    this.harvestPrompt = { kind: 'none', progress: 0 };
+
+    if (role === 'guard') {
+      const fl = this.guardUpgrades.flashlightLevel;
+      this.flashlightRange = 36 + fl * 8; // 36m -> 76m
+      this.flashlightHalfAngle = THREE.MathUtils.degToRad(22 + fl * 2); // 22° -> 32°
+      this.gunMaxCooldown = Math.max(0.75, 1.2 - this.guardUpgrades.gunLevel * 0.09);
+      this.gunCooldown = 0;
+      this.gunAimTimer = 0;
+      this.isFlashlightOn = true; // Guard defaults with cyan tactical flashlight ON!
+      this.flashlight.color.setHex(0x8ce8ff);
+      this.flashlight.intensity = 112 + fl * 14;
+      this.flashlight.distance = this.flashlightRange;
+      this.flashlight.angle = this.flashlightHalfAngle;
+      this.flashlight.shadow.camera.far = Math.min(78, this.flashlightRange + 1);
+      this.flashlight.shadow.camera.updateProjectionMatrix();
+      this.slashArcMesh.visible = false;
+      this.gameState.stamina = this.getMaxStamina();
+    } else {
+      this.flashlightRange = 36;
+      this.flashlightHalfAngle = THREE.MathUtils.degToRad(22);
+      this.flashlight.color.setHex(0xfff4d9);
+      this.flashlight.intensity = 95;
+      this.flashlight.distance = 36;
+      this.flashlight.angle = this.flashlightHalfAngle;
+      this.flashlight.shadow.camera.far = 36;
+      this.flashlight.shadow.camera.updateProjectionMatrix();
+      this.syncEquippedWeaponMesh();
+    }
+
+    this.updateFlashlight();
+  }
+
+  public spawnAt(pos: THREE.Vector3, faceBuyer = false): void {
+    this.cancelHarvest();
+    this.position.copy(pos);
+    this.position.y = 0;
+    this.velocityY = 0;
+    this.isGrounded = true;
+    this.jumpBufferTimer = 0;
+    this.currentSpeed = 0;
+    this.isSprinting = false;
+    this.isExhausted = false;
+    this.staminaRegenCooldown = 0;
+    this.gameState.stamina = this.getMaxStamina();
+
+    const targetX = faceBuyer ? this.world.safeZoneCenter.x : 0;
+    const targetZ = faceBuyer ? this.world.safeZoneCenter.z : 0;
+    const dx = targetX - this.position.x;
+    const dz = targetZ - this.position.z;
+    this.characterYaw = Math.atan2(dx, dz);
+    const camYaw = Math.atan2(-dx, -dz);
+    this.targetYaw = camYaw;
+    this.currentYaw = camYaw;
+
+    this.rig.group.position.copy(this.position);
+    this.rig.group.rotation.y = this.characterYaw;
+    this.cameraInitialized = false;
+    this.updateCamera(1);
     this.updateFlashlight();
   }
 
@@ -279,11 +556,16 @@ export class Player {
   public syncEquippedWeaponMesh(): void {
     const equipped = this.gameState.equippedWeapon;
     if (this.rig.knifeMesh) {
-      this.rig.knifeMesh.visible = equipped === 'knife';
+      this.rig.knifeMesh.visible = this.role === 'thief' && equipped === 'knife';
     }
     if (this.rig.stickMesh) {
-      this.rig.stickMesh.visible = equipped === 'stick';
+      this.rig.stickMesh.visible = this.role === 'thief' && equipped === 'stick';
     }
+    this.gltfProps.knife.visible = this.role === 'thief' && equipped === 'knife';
+    this.gltfProps.stick.visible = this.role === 'thief' && equipped === 'stick';
+    this.gltfProps.gun.visible = this.role === 'guard';
+    this.gltfProps.flashlight.visible =
+      this.isFlashlightOn && this.role === 'thief' && equipped === 'none';
   }
 
   public switchWeapon(weapon: EquippedWeapon): boolean {
@@ -297,8 +579,89 @@ export class Player {
     return true;
   }
 
+  public triggerPrimaryAction(): boolean {
+    if (this.role === 'guard') {
+      return this.triggerGuardShoot();
+    }
+    return this.triggerMeleeAttack();
+  }
+
+  public triggerGuardShoot(): boolean {
+    if (!this.inputEnabled) return false;
+    if (this.role !== 'guard') return false;
+    if (this.stunTimer > 0) return false;
+    if (this.gunCooldown > 0) return false;
+
+    const camFwdX = -Math.sin(this.currentYaw);
+    const camFwdZ = -Math.cos(this.currentYaw);
+    this.characterYaw = Math.atan2(camFwdX, camFwdZ);
+    this.rig.group.rotation.y = this.characterYaw;
+
+    this.gunCooldown = this.gunMaxCooldown;
+    this.gunAimTimer = 0.45;
+    this.gltfCharacter?.animator.playOneShot('shoot', 0.42);
+
+    const speed = 34 + this.guardUpgrades.gunLevel * 4;
+    this.shotOrigin.set(
+      this.position.x + camFwdX * 0.55,
+      this.position.y + 1.32,
+      this.position.z + camFwdZ * 0.55
+    );
+    this.shotDir.set(camFwdX, -0.02, camFwdZ).normalize();
+
+    const slot = this.localBullets.find((b) => !b.active);
+    if (slot) {
+      slot.active = true;
+      slot.age = 0;
+      slot.maxAge = 1.5;
+      slot.position.copy(this.shotOrigin);
+      slot.velocity.copy(this.shotDir).multiplyScalar(speed);
+      slot.mesh.position.copy(slot.position);
+      this.bulletQuat.setFromUnitVectors(this.upAxis, this.shotDir);
+      slot.mesh.quaternion.copy(this.bulletQuat);
+      slot.mesh.visible = true;
+    }
+
+    this.callbacks.onGuardShoot?.(
+      { x: this.shotOrigin.x, y: this.shotOrigin.y, z: this.shotOrigin.z },
+      { x: this.shotDir.x, y: this.shotDir.y, z: this.shotDir.z },
+      speed
+    );
+    return true;
+  }
+
+  private updateLocalBullets(dt: number): void {
+    for (let i = 0; i < this.localBullets.length; i++) {
+      const b = this.localBullets[i];
+      if (!b.active) continue;
+
+      b.age += dt;
+      if (b.age >= b.maxAge) {
+        b.active = false;
+        b.mesh.visible = false;
+        continue;
+      }
+
+      b.position.x += b.velocity.x * dt;
+      b.position.y += b.velocity.y * dt;
+      b.position.z += b.velocity.z * dt;
+
+      if (
+        b.position.y < 0.05 ||
+        this.world.hitsVisionObstacle(b.position.x, b.position.z, 0.14)
+      ) {
+        b.active = false;
+        b.mesh.visible = false;
+        continue;
+      }
+
+      b.mesh.position.copy(b.position);
+    }
+  }
+
   public triggerMeleeAttack(): boolean {
     if (!this.inputEnabled) return false;
+    if (this.role !== 'thief') return false;
     if (this.attackCooldown > 0) return false;
 
     const weapon = this.gameState.equippedWeapon;
@@ -320,6 +683,7 @@ export class Player {
 
     this.attackTimer = this.attackDuration;
     this.attackCooldown = cooldown;
+    this.gltfCharacter?.animator.playOneShot('attack', 0.36);
 
     this.slashArcMesh.visible = true;
     this.slashArcMesh.scale.setScalar(isStick ? 1.42 : 1.0);
@@ -354,13 +718,13 @@ export class Player {
       }
     } else if (e.code === 'KeyF' && !wasDown) {
       this.toggleFlashlight();
-    } else if (e.code === 'Digit1' && !wasDown) {
+    } else if (e.code === 'Digit1' && !wasDown && this.role === 'thief') {
       this.switchWeapon('knife');
-    } else if (e.code === 'Digit2' && !wasDown) {
+    } else if (e.code === 'Digit2' && !wasDown && this.role === 'thief') {
       this.switchWeapon('stick');
     } else if (e.code === 'KeyQ' && !wasDown) {
-      this.triggerMeleeAttack();
-    } else if (e.code === 'KeyE' && !wasDown) {
+      this.triggerPrimaryAction();
+    } else if (e.code === 'KeyE' && !wasDown && this.role === 'thief') {
       // Near Quầy Thu Mua, pressing E attempts to open the Shop (blocked if being chased!)
       if (this.world.isNearShopArea(this.position.x, this.position.z)) {
         this.callbacks.onShopInteract?.();
@@ -389,8 +753,8 @@ export class Player {
     if (!this.inputEnabled) return;
     if (e.button === 0) {
       if (this.pointerLocked) {
-        // In pointer-lock mode, left-click swings the equipped Knife/Stick immediately
-        this.triggerMeleeAttack();
+        // In pointer-lock mode, left-click swings weapon (Thief) or fires gun (Guard) immediately
+        this.triggerPrimaryAction();
         return;
       }
       // Track clean tap vs camera drag when not pointer-locked
@@ -424,7 +788,7 @@ export class Player {
       const elapsedMs = performance.now() - this.mouseDownTime;
       this.isLeftMouseDownOnCanvas = false;
       if (dragDist < 6 && elapsedMs < 240 && this.inputEnabled) {
-        this.triggerMeleeAttack();
+        this.triggerPrimaryAction();
       }
     }
     this.isDraggingMouse = false;
@@ -477,12 +841,41 @@ export class Player {
     if (this.attackTimer > 0) {
       this.attackTimer = Math.max(0, this.attackTimer - dt);
     }
+    if (this.gunCooldown > 0) {
+      this.gunCooldown = Math.max(0, this.gunCooldown - dt);
+    }
+    if (this.gunAimTimer > 0) {
+      this.gunAimTimer = Math.max(0, this.gunAimTimer - dt);
+    }
+    if (this.stunTimer > 0) {
+      this.stunTimer = Math.max(0, this.stunTimer - dt);
+      const showHalo = this.stunTimer > 0;
+      if (this.guardRig) {
+        this.guardRig.stunHalo.visible = !this.gltfCharacter && showHalo;
+        if (!this.gltfCharacter && showHalo) {
+          this.guardRig.stunHalo.rotation.y += dt * 6.5;
+        }
+      }
+      this.gltfStunHalo.visible = Boolean(this.gltfCharacter) && showHalo;
+      if (this.gltfStunHalo.visible) {
+        this.gltfStunHalo.rotation.y += dt * 6.5;
+      }
+    } else {
+      if (this.guardRig?.stunHalo.visible) {
+        this.guardRig.stunHalo.visible = false;
+      }
+      if (this.gltfStunHalo.visible) {
+        this.gltfStunHalo.visible = false;
+      }
+    }
     this.syncEquippedWeaponMesh();
     this.updateMovementAndStamina(dt);
-    this.isHiddenInBush = this.world.isInHidingBush(this.position.x, this.position.z);
+    this.isHiddenInBush =
+      this.role === 'thief' && this.world.isInHidingBush(this.position.x, this.position.z);
     this.updateHarvesting(dt);
     this.updateAnimation(dt);
     this.updateDust(dt);
+    this.updateLocalBullets(dt);
     this.updateCamera(dt);
     this.updateFlashlight();
   }
@@ -552,6 +945,13 @@ export class Player {
   }
 
   private updateHarvesting(dt: number): void {
+    if (this.role === 'guard') {
+      if (this.activeHarvestCrop) this.cancelHarvest();
+      this.world.setHighlightedCrop(null, false);
+      this.harvestPrompt = { kind: 'none', progress: 0 };
+      return;
+    }
+
     if (this.harvestCooldown > 0) {
       this.harvestCooldown = Math.max(0, this.harvestCooldown - dt);
     }
@@ -605,6 +1005,7 @@ export class Player {
           if (added) {
             this.world.setCropHarvested(crop.id, true);
             this.spawnHarvestBurst(crop.position.x, crop.position.z);
+            this.callbacks.onCropHarvested?.(crop.id, crop.type);
           }
           this.cancelHarvest();
           this.harvestCooldown = 0.16;
@@ -689,16 +1090,23 @@ export class Player {
   }
 
   private updateMovementAndStamina(dt: number): void {
-    const maxStamina = this.gameState.getMaxStamina();
-    const speedMult = this.gameState.getMoveSpeedMultiplier();
+    const maxStamina = this.getMaxStamina();
+    const speedMult =
+      this.role === 'guard'
+        ? 1 + this.guardUpgrades.bootsLevel * 0.08
+        : this.gameState.getMoveSpeedMultiplier();
 
-    // 1. Gather directional input (WASD + Arrow keys)
+    // 1. Gather directional input (WASD + Arrow keys; locked while Stunned!)
     let inputForward = 0;
     let inputRight = 0;
-    if (this.keys.has('KeyW') || this.keys.has('ArrowUp')) inputForward += 1;
-    if (this.keys.has('KeyS') || this.keys.has('ArrowDown')) inputForward -= 1;
-    if (this.keys.has('KeyD') || this.keys.has('ArrowRight')) inputRight += 1;
-    if (this.keys.has('KeyA') || this.keys.has('ArrowLeft')) inputRight -= 1;
+    if (this.stunTimer <= 0) {
+      if (this.keys.has('KeyW') || this.keys.has('ArrowUp')) inputForward += 1;
+      if (this.keys.has('KeyS') || this.keys.has('ArrowDown')) inputForward -= 1;
+      if (this.keys.has('KeyD') || this.keys.has('ArrowRight')) inputRight += 1;
+      if (this.keys.has('KeyA') || this.keys.has('ArrowLeft')) inputRight -= 1;
+    } else {
+      this.jumpBufferTimer = 0;
+    }
 
     const wantsMove = inputForward !== 0 || inputRight !== 0;
     const shiftHeld = this.keys.has('ShiftLeft') || this.keys.has('ShiftRight');
@@ -782,6 +1190,7 @@ export class Player {
       this.jumpBufferTimer = 0;
       this.cancelHarvest();
       this.spawnDustPuff();
+      this.gltfCharacter?.animator.playOneShot('jump', 0.45);
       this.callbacks.onJump?.();
     }
 
@@ -808,6 +1217,47 @@ export class Player {
   private updateAnimation(dt: number): void {
     const speedNorm = Math.min(this.currentSpeed / this.walkSpeed, 1.75);
     const blend = 1 - Math.exp(-12 * dt);
+
+    // If custom .gltf character is loaded, drive smooth AnimationMixer (crossFadeTo 0.2s)
+    // while keeping footsteps, sprint dust puffs & melee crescent slash arc intact!
+    if (this.gltfCharacter) {
+      if (this.isGrounded && speedNorm > 0.08) {
+        const freq = this.isSprinting ? 13.5 : 8.8;
+        this.animPhase += dt * freq;
+        const strideIndex = Math.floor(this.animPhase / Math.PI);
+        if (strideIndex !== this.lastStrideIndex) {
+          this.lastStrideIndex = strideIndex;
+          this.callbacks.onFootstep?.(this.isSprinting);
+        }
+        if (this.isSprinting) {
+          this.dustSpawnTimer -= dt;
+          if (this.dustSpawnTimer <= 0) {
+            this.spawnDustPuff();
+            this.dustSpawnTimer = 0.095;
+          }
+        }
+      }
+
+      if (this.attackTimer > 0) {
+        const p = 1 - this.attackTimer / this.attackDuration;
+        this.slashArcMesh.visible = true;
+        this.slashArcMesh.rotation.y = 0.45 - p * 1.05;
+        this.slashArcMat.opacity = Math.max(0, (1 - p) * 0.85);
+      } else if (this.slashArcMesh.visible) {
+        this.slashArcMesh.visible = false;
+        this.slashArcMat.opacity = 0;
+      }
+
+      this.gltfCharacter.animator.update(dt, {
+        speed: this.currentSpeed,
+        isSprinting: this.isSprinting,
+        isGrounded: this.isGrounded,
+        isHarvesting: this.activeHarvestCrop !== null,
+        isStunned: this.stunTimer > 0,
+        isHiddenInBush: this.isHiddenInBush,
+      });
+      return;
+    }
 
     if (!this.isGrounded) {
       // Crisp airborne fence-vaulting pose
@@ -848,7 +1298,9 @@ export class Player {
       this.rig.leftLegPivot.rotation.x = swing * strideAmp;
       this.rig.rightLegPivot.rotation.x = -swing * strideAmp;
       this.rig.leftArmPivot.rotation.x = -swing * armAmp;
-      this.rig.rightArmPivot.rotation.x = swing * armAmp;
+      if (this.role === 'thief') {
+        this.rig.rightArmPivot.rotation.x = swing * armAmp;
+      }
 
       // Subtle energetic sprint forward lean & backpack bounce
       const targetLean = this.isSprinting ? 0.18 : 0.06;
@@ -903,8 +1355,11 @@ export class Player {
         this.slashArcMesh.visible = false;
         this.slashArcMat.opacity = 0;
       }
-      // Subtle ready stance when holding Knife or Stick while grounded & not harvesting
-      if (
+      // Guard aiming stance OR Thief subtle weapon ready stance
+      if (this.role === 'guard') {
+        const aimPitch = this.gunAimTimer > 0 ? -Math.PI / 2 : -0.62;
+        this.rig.rightArmPivot.rotation.x += (aimPitch - this.rig.rightArmPivot.rotation.x) * blend;
+      } else if (
         this.gameState.equippedWeapon !== 'none' &&
         this.isGrounded &&
         !this.activeHarvestCrop &&
@@ -1049,17 +1504,25 @@ export class Player {
   public getTelemetry(): PlayerTelemetry {
     const zone = this.world.getZoneAt(this.position.x, this.position.z);
     return {
+      role: this.role,
       stamina: this.gameState.stamina,
-      maxStamina: this.gameState.getMaxStamina(),
+      maxStamina: this.getMaxStamina(),
       isSprinting: this.isSprinting,
       isExhausted: this.isExhausted,
       isMoving: this.isMoving,
       isHarvesting: this.activeHarvestCrop !== null,
       isGrounded: this.isGrounded,
       isFlashlightOn: this.isFlashlightOn,
+      flashlightRange: this.flashlightRange,
+      flashlightHalfAngle: this.flashlightHalfAngle,
       isHiddenInBush: this.isHiddenInBush,
-      equippedWeapon: this.gameState.equippedWeapon,
-      isAttacking: this.attackTimer > 0,
+      equippedWeapon: this.role === 'thief' ? this.gameState.equippedWeapon : 'none',
+      isAttacking: this.attackTimer > 0 || this.gunAimTimer > 0.2,
+      gunCooldownRatio:
+        this.role === 'guard'
+          ? Math.min(1, this.gunCooldown / Math.max(0.1, this.gunMaxCooldown))
+          : 0,
+      stunRemaining: this.stunTimer,
       speed: this.currentSpeed,
       position: {
         x: this.position.x,

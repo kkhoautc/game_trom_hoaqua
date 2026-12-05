@@ -9,8 +9,15 @@ import type {
   NPCState,
   ZoneId,
 } from '../types';
+import {
+  DEFAULT_DOG_MODEL_ENTRY,
+  DEFAULT_NPC_MODEL_ENTRY,
+} from './CharacterCatalog';
+import { ModelLoader, type LoadedCharacterInstance } from './ModelLoader';
 import { ProceduralAssets, type DogRig, type NPCRig } from './ProceduralAssets';
 import type { WorldBuilder } from './WorldBuilder';
+
+export type HybridAIMode = 'offline_full' | 'online_light' | 'online_minimal' | 'online_disabled';
 
 export interface PlayerStealthInput {
   position: THREE.Vector3;
@@ -57,6 +64,8 @@ interface GuardAgent {
   patrolSpotHex: number;
 
   rig: NPCRig;
+  gltf: LoadedCharacterInstance | null;
+  gltfGunMount: THREE.Group;
   position: THREE.Vector3;
   yaw: number;
   state: NPCState;
@@ -89,6 +98,7 @@ interface DogAgent {
   id: string;
   master: GuardAgent;
   rig: DogRig;
+  gltf: LoadedCharacterInstance | null;
   position: THREE.Vector3;
   yaw: number;
   state: DogState;
@@ -173,7 +183,27 @@ export class NPCManager {
   private readonly guardLightPool: THREE.SpotLight[] = [];
   private readonly rootGroup = new THREE.Group();
 
+  private hybridMode: HybridAIMode = 'offline_full';
+  private readonly lightOnlineGuardIds = new Set<string>([
+    'patrol_blue_nw',
+    'patrol_blue_ne',
+    'patrol_blue_sw',
+    'patrol_blue_se',
+  ]);
+  private readonly lightOnlineDogIds = new Set<string>([
+    'dog_patrol_blue_nw',
+    'dog_patrol_blue_se',
+  ]);
+  private readonly minimalOnlineGuardIds = new Set<string>([
+    'patrol_blue_nw',
+    'patrol_blue_se',
+  ]);
+  private readonly minimalOnlineDogIds = new Set<string>([
+    'dog_patrol_blue_nw',
+  ]);
+
   private latestDetectionReason: DetectionReason = 'none';
+  private spawnGeneration = 0;
 
   // Reusable scratch objects (zero per-frame allocations)
   private readonly muzzleWorldPos = new THREE.Vector3();
@@ -330,6 +360,28 @@ export class NPCManager {
       beamCone.rotation.x = 0.055;
       rig.group.add(beamCone);
 
+      // Visual role ring on ground (Yellow = Farmer Cow, Cyan = Blue Patrol Cow!)
+      const roleRing = ProceduralAssets.createRoleGroundRing(
+        isBlue ? 0x38bdf8 : 0xfacc15,
+        0.46,
+        0.64,
+        isBlue ? 0.72 : 0.56
+      );
+      rig.group.add(roleRing);
+
+      // Gun + flashlight mount & muzzle flash for Cow.gltf NPCs (stays visible when bodyPivot hides)
+      const gltfGunMount = new THREE.Group();
+      gltfGunMount.position.set(-0.34, 1.12, 0.32);
+      const gltfProps = ProceduralAssets.createGltfWeaponProps();
+      gltfProps.gun.visible = true;
+      gltfGunMount.add(gltfProps.gun);
+      const gltfFlash = gltfProps.flashlight;
+      gltfFlash.visible = true;
+      gltfFlash.position.set(0.66, 0.16, -0.02);
+      gltfGunMount.add(gltfFlash);
+      gltfGunMount.visible = false;
+      rig.group.add(gltfGunMount);
+
       const muzzleFlashMesh = new THREE.Mesh(sharedFlashGeo, sharedFlashMat);
       muzzleFlashMesh.visible = false;
       rig.muzzlePoint.add(muzzleFlashMesh);
@@ -353,6 +405,8 @@ export class NPCManager {
         patrolBeamHex,
         patrolSpotHex,
         rig,
+        gltf: null,
+        gltfGunMount,
         position: new THREE.Vector3(startWp.x, 0, startWp.z),
         yaw: initialYaw,
         state: 'PATROL',
@@ -377,7 +431,30 @@ export class NPCManager {
       };
       this.guards.push(guard);
 
-      // Attach fast procedural Guard Dog (EXACT 2x master speed!) to selected minority patrols
+      // Attach Cow.gltf (SkeletonUtils.clone cached!) with automatic procedural fallback on error
+      if (DEFAULT_NPC_MODEL_ENTRY) {
+        const gen = this.spawnGeneration;
+        void ModelLoader.loadCharacterInstance(DEFAULT_NPC_MODEL_ENTRY.fileName, {
+          targetHeight: isBlue ? 1.78 : 1.72,
+          castShadow: false,
+          receiveShadow: false,
+        }).then((inst) => {
+          if (!inst || gen !== this.spawnGeneration) {
+            inst?.dispose();
+            return;
+          }
+          guard.gltf = inst;
+          guard.rig.bodyPivot.visible = false;
+          guard.rig.group.add(inst.root);
+          guard.gltfGunMount.visible = true;
+          // Move muzzleFlashMesh onto the Cow's visible gun barrel!
+          guard.muzzleFlashMesh.position.set(0, 0.02, 0.66);
+          guard.gltfGunMount.add(guard.muzzleFlashMesh);
+          guard.rig.stunHalo.position.y = isBlue ? 2.08 : 2.02;
+        });
+      }
+
+      // Attach fast procedural/Pug.gltf Guard Dog (EXACT 2x master speed!) to selected minority patrols
       if (opts.hasDog) {
         const sideSign = this.dogs.length % 2 === 0 ? 1 : -1;
         const dogRig = ProceduralAssets.createDogModel();
@@ -386,14 +463,17 @@ export class NPCManager {
         const dogPos = new THREE.Vector3(heelX, 0, heelZ);
         this.world.resolveCircleCollision(dogPos, this.dogRadius);
 
+        const dogRing = ProceduralAssets.createRoleGroundRing(0xfb923c, 0.34, 0.48, 0.58);
+        dogRig.group.add(dogRing);
         dogRig.group.position.copy(dogPos);
         dogRig.group.rotation.y = initialYaw;
         this.rootGroup.add(dogRig.group);
 
-        this.dogs.push({
+        const dogAgent: DogAgent = {
           id: `dog_${opts.id}`,
           master: guard,
           rig: dogRig,
+          gltf: null,
           position: dogPos,
           yaw: initialYaw,
           state: 'FOLLOW',
@@ -405,7 +485,26 @@ export class NPCManager {
           jumpCooldown: 0,
           animPhase: Math.random() * Math.PI * 2,
           sideSign,
-        });
+        };
+        this.dogs.push(dogAgent);
+
+        if (DEFAULT_DOG_MODEL_ENTRY) {
+          const gen = this.spawnGeneration;
+          void ModelLoader.loadCharacterInstance(DEFAULT_DOG_MODEL_ENTRY.fileName, {
+            targetHeight: 0.96,
+            castShadow: false,
+            receiveShadow: false,
+          }).then((inst) => {
+            if (!inst || gen !== this.spawnGeneration) {
+              inst?.dispose();
+              return;
+            }
+            dogAgent.gltf = inst;
+            dogAgent.rig.bodyPivot.visible = false;
+            dogAgent.rig.group.add(inst.root);
+            dogAgent.rig.stunHalo.position.set(0, 1.24, 0);
+          });
+        }
       }
     };
 
@@ -559,6 +658,76 @@ export class NPCManager {
     }
   }
 
+  private isGuardEnabled(g: GuardAgent): boolean {
+    if (this.hybridMode === 'offline_full') return true;
+    if (this.hybridMode === 'online_disabled') return false;
+    if (this.hybridMode === 'online_minimal') return this.minimalOnlineGuardIds.has(g.id);
+    return this.lightOnlineGuardIds.has(g.id);
+  }
+
+  private isDogEnabled(d: DogAgent): boolean {
+    if (this.hybridMode === 'offline_full') return true;
+    if (this.hybridMode === 'online_disabled') return false;
+    if (this.hybridMode === 'online_minimal') return this.minimalOnlineDogIds.has(d.id);
+    return this.lightOnlineDogIds.has(d.id);
+  }
+
+  public setHybridMode(mode: HybridAIMode): void {
+    this.hybridMode = mode;
+    for (let i = 0; i < this.guards.length; i++) {
+      const g = this.guards[i];
+      const enabled = this.isGuardEnabled(g);
+      if (!enabled) {
+        g.rig.group.visible = false;
+        g.state = 'PATROL';
+        g.detectionReason = 'none';
+        g.rig.alertIcon.visible = false;
+        g.rig.stunHalo.visible = false;
+        g.muzzleFlashMesh.visible = false;
+      }
+    }
+    for (let i = 0; i < this.dogs.length; i++) {
+      const d = this.dogs[i];
+      if (!this.isDogEnabled(d)) {
+        d.rig.group.visible = false;
+        d.state = 'FOLLOW';
+        d.rig.stunHalo.visible = false;
+      }
+    }
+    if (mode === 'online_disabled') {
+      for (const spot of this.guardLightPool) {
+        spot.intensity = 0;
+      }
+      for (const b of this.bullets) {
+        this.deactivateBullet(b);
+      }
+      this.latestDetectionReason = 'none';
+    }
+  }
+
+  public rebuildAfterWorldReset(): void {
+    this.spawnGeneration++;
+    for (const g of this.guards) {
+      g.gltf?.dispose();
+      this.rootGroup.remove(g.rig.group);
+    }
+    for (const d of this.dogs) {
+      d.gltf?.dispose();
+      this.rootGroup.remove(d.rig.group);
+    }
+    this.guards.length = 0;
+    this.dogs.length = 0;
+    this.latestDetectionReason = 'none';
+    for (const b of this.bullets) {
+      this.deactivateBullet(b);
+    }
+    for (const spot of this.guardLightPool) {
+      spot.intensity = 0;
+    }
+    this.spawnGuards();
+    this.setHybridMode(this.hybridMode);
+  }
+
   // =========================================================================
   // MAIN UPDATE LOOP (4 STEALTH DETECTIONS INCLUDING BEAM-VS-BEAM, BUYER SAFE ZONE)
   // =========================================================================
@@ -567,15 +736,17 @@ export class NPCManager {
     dt: number,
     elapsed: number,
     playerInput: PlayerStealthInput,
-    cameraPos: THREE.Vector3
+    cameraPos: THREE.Vector3,
+    playerRole: 'thief' | 'guard' = 'thief'
   ): void {
-    const playerInSafeZone = this.world.isInSafeZone(
-      playerInput.position.x,
-      playerInput.position.z
-    );
+    // AI guards & dogs treat Guard players as friendly teammates!
+    const playerInSafeZone =
+      playerRole === 'guard' ||
+      this.world.isInSafeZone(playerInput.position.x, playerInput.position.z);
 
     const pPos = playerInput.position;
-    const visDistSq = 54 * 54;
+    const visDist = Math.max(54, playerInput.flashlightRange + 18);
+    const visDistSq = visDist * visDist;
     const lightDistSq = 48 * 48;
 
     let nearest0: GuardAgent | null = null;
@@ -585,6 +756,10 @@ export class NPCManager {
 
     for (let i = 0; i < this.guards.length; i++) {
       const g = this.guards[i];
+      if (!this.isGuardEnabled(g)) {
+        g.rig.group.visible = false;
+        continue;
+      }
       this.updateGuardFSM(g, dt, playerInput, playerInSafeZone);
 
       const dx = g.position.x - pPos.x;
@@ -1118,7 +1293,21 @@ export class NPCManager {
     const isMovingState = g.state !== 'ALERT' && !isStunned;
     const isAiming = g.state === 'ALERT' || g.state === 'CHASE_SHOOT';
 
-    if (isStunned) {
+    if (g.gltf) {
+      const animSpeed = isStunned
+        ? 0
+        : isMovingState
+          ? g.state === 'CHASE_SHOOT'
+            ? g.chaseSpeed + 2.2
+            : g.patrolSpeed
+          : 0;
+      g.gltf.animator.update(dt, {
+        speed: animSpeed,
+        isSprinting: g.state === 'CHASE_SHOOT',
+        isGrounded: !g.isJumping,
+        isStunned,
+      });
+    } else if (isStunned) {
       // Dizzy stunned posture with slumped torso & wobbling head for 5s
       g.rig.leftLegPivot.rotation.x *= 1 - blend;
       g.rig.rightLegPivot.rotation.x *= 1 - blend;
@@ -1210,7 +1399,14 @@ export class NPCManager {
     const slot = this.bullets.find((b) => !b.active);
     if (!slot) return;
 
-    g.rig.muzzlePoint.getWorldPosition(this.muzzleWorldPos);
+    if (g.gltf) {
+      g.gltfGunMount.getWorldPosition(this.muzzleWorldPos);
+      this.muzzleWorldPos.x += Math.sin(g.yaw) * 0.52;
+      this.muzzleWorldPos.z += Math.cos(g.yaw) * 0.52;
+      g.gltf.animator.playOneShot('shoot', 0.42);
+    } else {
+      g.rig.muzzlePoint.getWorldPosition(this.muzzleWorldPos);
+    }
     if (this.muzzleWorldPos.y < 0.8) {
       this.muzzleWorldPos.set(g.position.x, g.position.y + 1.25, g.position.z);
     }
@@ -1412,6 +1608,10 @@ export class NPCManager {
 
     for (let i = 0; i < this.dogs.length; i++) {
       const dog = this.dogs[i];
+      if (!this.isDogEnabled(dog)) {
+        dog.rig.group.visible = false;
+        continue;
+      }
       if (dog.jumpCooldown > 0) {
         dog.jumpCooldown = Math.max(0, dog.jumpCooldown - dt);
       }
@@ -1574,14 +1774,24 @@ export class NPCManager {
         }
       }
 
-      // Sync visual transform & distance-cull animated dog meshes beyond 54m black fog
+      // Sync visual transform & distance-cull animated dog meshes beyond black fog
       dog.rig.group.position.copy(dog.position);
       dog.rig.group.rotation.y = dog.yaw;
-      const dogVisible = dxP * dxP + dzP * dzP <= 54 * 54;
+      const dogVisDist = Math.max(54, input.flashlightRange + 18);
+      const dogVisible = dxP * dxP + dzP * dzP <= dogVisDist * dogVisDist;
       dog.rig.group.visible = dogVisible;
       if (!dogVisible) continue;
 
       const blend = 1 - Math.exp(-14 * dt);
+      if (dog.gltf) {
+        dog.gltf.animator.update(dt, {
+          speed: isMoving ? (dog.state === 'CHASE' ? 11.0 : 5.5) : 0,
+          isSprinting: dog.state === 'CHASE',
+          isGrounded: !dog.isJumping,
+          isStunned: dog.state === 'STUNNED',
+        });
+        continue;
+      }
       if (dog.state === 'STUNNED') {
         // Dizzy head sway + crouched stunned stance
         dog.rig.headPivot.rotation.z = Math.sin(elapsed * 11) * 0.38;
@@ -1655,6 +1865,7 @@ export class NPCManager {
     // 1. Check Companion Guard Dogs
     for (let i = 0; i < this.dogs.length; i++) {
       const dog = this.dogs[i];
+      if (!this.isDogEnabled(dog)) continue;
       const dx = dog.position.x - origin.x;
       const dz = dog.position.z - origin.z;
       const dist = Math.hypot(dx, dz);
@@ -1697,6 +1908,7 @@ export class NPCManager {
     // 2. Check Human Guard NPCs (weapons stun guards for 5 seconds!)
     for (let i = 0; i < this.guards.length; i++) {
       const g = this.guards[i];
+      if (!this.isGuardEnabled(g)) continue;
       const dx = g.position.x - origin.x;
       const dz = g.position.z - origin.z;
       const dist = Math.hypot(dx, dz);
@@ -1749,11 +1961,15 @@ export class NPCManager {
 
   public isAnyGuardHostile(): boolean {
     for (let i = 0; i < this.guards.length; i++) {
-      const s = this.guards[i].state;
+      const g = this.guards[i];
+      if (!this.isGuardEnabled(g)) continue;
+      const s = g.state;
       if (s === 'ALERT' || s === 'CHASE_SHOOT') return true;
     }
     for (let i = 0; i < this.dogs.length; i++) {
-      if (this.dogs[i].state === 'CHASE') return true;
+      const d = this.dogs[i];
+      if (!this.isDogEnabled(d)) continue;
+      if (d.state === 'CHASE') return true;
     }
     return false;
   }
@@ -1812,6 +2028,7 @@ export class NPCManager {
     let activeReason: DetectionReason = this.latestDetectionReason;
 
     for (const g of this.guards) {
+      if (!this.isGuardEnabled(g)) continue;
       if (g.state === 'ALERT') alertCount++;
       if (g.state === 'CHASE_SHOOT') chaseCount++;
       if (g.state === 'ALERT' || g.state === 'CHASE_SHOOT') {
@@ -1826,6 +2043,7 @@ export class NPCManager {
     }
 
     for (const dog of this.dogs) {
+      if (!this.isDogEnabled(dog)) continue;
       if (dog.state === 'CHASE') {
         chaseCount++;
         const d = Math.hypot(dog.position.x - playerPos.x, dog.position.z - playerPos.z);
@@ -1853,31 +2071,47 @@ export class NPCManager {
   }
 
   public getGuardSnapshots(): NPCSnapshot[] {
-    return this.guards.map((g) => ({
-      id: g.id,
-      role: g.role,
-      state: g.state,
-      zone: g.homeZone,
-      x: g.position.x,
-      z: g.position.z,
-      yaw: g.yaw,
-      detectionReason: g.detectionReason,
-      stunTimer: g.stunTimer,
-    }));
+    const out: NPCSnapshot[] = [];
+    for (let i = 0; i < this.guards.length; i++) {
+      const g = this.guards[i];
+      if (!this.isGuardEnabled(g)) continue;
+      out.push({
+        id: g.id,
+        role: g.role,
+        state: g.state,
+        zone: g.homeZone,
+        x: g.position.x,
+        z: g.position.z,
+        yaw: g.yaw,
+        detectionReason: g.detectionReason,
+        stunTimer: g.stunTimer,
+      });
+    }
+    return out;
   }
 
   public getDogSnapshots(): DogSnapshot[] {
-    return this.dogs.map((d) => ({
-      id: d.id,
-      masterId: d.master.id,
-      state: d.state,
-      x: d.position.x,
-      z: d.position.z,
-      stunTimer: d.stunTimer,
-    }));
+    const out: DogSnapshot[] = [];
+    for (let i = 0; i < this.dogs.length; i++) {
+      const d = this.dogs[i];
+      if (!this.isDogEnabled(d)) continue;
+      out.push({
+        id: d.id,
+        masterId: d.master.id,
+        state: d.state,
+        x: d.position.x,
+        z: d.position.z,
+        stunTimer: d.stunTimer,
+      });
+    }
+    return out;
   }
 
   public getGuardCount(): number {
-    return this.guards.length;
+    let count = 0;
+    for (let i = 0; i < this.guards.length; i++) {
+      if (this.isGuardEnabled(this.guards[i])) count++;
+    }
+    return count;
   }
 }

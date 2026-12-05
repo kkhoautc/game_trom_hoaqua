@@ -1,4 +1,6 @@
-import type { CropType } from '../types';
+import type { CropInventory, CropType } from '../types';
+import type { GuardProfile, PlayerRole, ThiefProfile } from '../network/ApiClient';
+import type { GuardShopItemKey } from '../network/SocketClient';
 import {
   CROP_CONFIGS,
   UNLOCK_TOOLS_CATALOG,
@@ -7,20 +9,59 @@ import {
   type UnlockToolKey,
   type UpgradeKey,
 } from '../game/GameState';
+import { getPlayerDogStats } from '../game/PlayerDogManager';
 import type { AudioSynth } from '../game/AudioSynth';
 
 export interface ShopModalCallbacks {
   onOpenChange?: (isOpen: boolean) => void;
   onNotice?: (message: string, kind?: 'crop' | 'danger' | 'info') => void;
   onBlockedByChase?: (message: string) => void;
+
+  // Online Cloud Persistence Callbacks (Neon PostgreSQL via Socket.IO)
+  onOnlineThiefSell?: (cropType: 'all' | CropType) => Promise<{
+    ok: boolean;
+    error?: string;
+    earned?: number;
+    totalSold?: number;
+    profile?: ThiefProfile;
+    inventory?: CropInventory;
+  }>;
+  onOnlineThiefBuyTool?: (tool: UnlockToolKey) => Promise<{
+    ok: boolean;
+    error?: string;
+    profile?: ThiefProfile;
+  }>;
+  onOnlineThiefBuyUpgrade?: (key: UpgradeKey) => Promise<{
+    ok: boolean;
+    error?: string;
+    newLevel?: number;
+    profile?: ThiefProfile;
+  }>;
+  onOnlineGuardBuy?: (item: GuardShopItemKey) => Promise<{
+    ok: boolean;
+    error?: string;
+    newLevel?: number;
+    profile?: GuardProfile;
+  }>;
 }
+
+const GUARD_FLASHLIGHT_COSTS = [80, 160, 280, 450, 700] as const;
+const GUARD_BUY_DOG_COST = 150;
+const GUARD_DOG_UPGRADE_COSTS = [100, 200, 350, 550] as const;
+const GUARD_BOOTS_COSTS = [90, 180, 300, 480, 700] as const;
+const GUARD_GUN_COSTS = [120, 240, 400, 600, 850] as const;
 
 export class ShopModal {
   private readonly overlay: HTMLDivElement;
   private isOpenState = false;
+  private isBusy = false;
   private feedbackMessage = '';
   private feedbackKind: 'success' | 'error' | 'none' = 'none';
   private confirmResetArmed = false;
+
+  private role: PlayerRole = 'thief';
+  private isOnlineMode = false;
+  private guardProfile: GuardProfile | null = null;
 
   constructor(
     parent: HTMLElement,
@@ -31,7 +72,7 @@ export class ShopModal {
     this.overlay = document.createElement('div');
     this.overlay.id = 'shop-modal-overlay';
     this.overlay.className =
-      'hidden pointer-events-auto fixed inset-0 z-40 flex items-center justify-center bg-black/70 backdrop-blur-sm p-4';
+      'hidden pointer-events-auto fixed inset-0 z-40 flex items-center justify-center bg-black/75 p-4';
 
     this.overlay.addEventListener('click', (e) => {
       if (e.target === this.overlay) {
@@ -43,6 +84,28 @@ export class ShopModal {
     window.addEventListener('keydown', this.onKeyDown);
   }
 
+  public setSessionContext(
+    role: PlayerRole,
+    isOnlineMode: boolean,
+    guardProfile?: GuardProfile | null
+  ): void {
+    this.role = role;
+    this.isOnlineMode = isOnlineMode;
+    if (guardProfile !== undefined) {
+      this.guardProfile = guardProfile;
+    }
+    if (this.isOpenState) {
+      this.render();
+    }
+  }
+
+  public updateGuardProfile(profile: GuardProfile): void {
+    this.guardProfile = profile;
+    if (this.isOpenState && this.role === 'guard') {
+      this.render();
+    }
+  }
+
   public isOpen(): boolean {
     return this.isOpenState;
   }
@@ -50,7 +113,7 @@ export class ShopModal {
   public open(): boolean {
     if (this.isOpenState) return true;
 
-    if (this.gameState.isBeingChased) {
+    if (this.role === 'thief' && this.gameState.isBeingChased) {
       this.audio.playError();
       this.callbacks.onBlockedByChase?.(
         'Hãy chạy cắt đuôi bảo vệ hoặc vào khu an toàn trước khi giao dịch!'
@@ -59,6 +122,7 @@ export class ShopModal {
     }
 
     this.isOpenState = true;
+    this.isBusy = false;
     this.confirmResetArmed = false;
     this.feedbackMessage = '';
     this.feedbackKind = 'none';
@@ -80,6 +144,7 @@ export class ShopModal {
   public close(): void {
     if (!this.isOpenState) return;
     this.isOpenState = false;
+    this.isBusy = false;
     this.confirmResetArmed = false;
     this.overlay.classList.add('hidden');
     this.callbacks.onOpenChange?.(false);
@@ -99,6 +164,391 @@ export class ShopModal {
   }
 
   private render(): void {
+    if (this.role === 'guard') {
+      this.renderGuardShop();
+    } else {
+      this.renderThiefShop();
+    }
+  }
+
+  // =========================================================================
+  // GUARD SHOP UI (ĐÈN PIN, CHÓ BẢO VỆ, GIÀY TUẦN TRA, SÚNG — LƯU NEON DB)
+  // =========================================================================
+
+  private renderGuardShop(): void {
+    const profile: GuardProfile = this.guardProfile ?? {
+      role: 'guard',
+      money: 0,
+      upgrades: { flashlightLevel: 0, hasDog: false, dogLevel: 0, bootsLevel: 0, gunLevel: 0 },
+      stats: { thievesCaught: 0, hitsLanded: 0, totalEarned: 0 },
+    };
+    const u = profile.upgrades;
+    const money = profile.money;
+
+    // 1. Flashlight Upgrade Card (Lv 0 -> 5: 36m/22° -> 76m/32°)
+    const flLvl = u.flashlightLevel;
+    const flMax = flLvl >= 5;
+    const flCost = flMax ? null : GUARD_FLASHLIGHT_COSTS[flLvl];
+    const flCanAfford = flCost !== null && money >= flCost && !this.isBusy;
+    const flCurText = `${36 + flLvl * 8}m · ${22 + flLvl * 2}°`;
+    const flNextText = flMax ? 'MAX' : `${36 + (flLvl + 1) * 8}m · ${22 + (flLvl + 1) * 2}°`;
+
+    // 2. Guard Dog Buy / Upgrade Card ($150 unlock -> Lv 1..5)
+    const hasDog = u.hasDog;
+    const dogLvl = hasDog ? Math.max(1, u.dogLevel) : 0;
+    const dogMax = hasDog && dogLvl >= 5;
+    const dogItemKey: GuardShopItemKey = hasDog ? 'dogLevel' : 'buyDog';
+    const dogCost = !hasDog
+      ? GUARD_BUY_DOG_COST
+      : dogMax
+        ? null
+        : GUARD_DOG_UPGRADE_COSTS[dogLvl - 1];
+    const dogCanAfford = dogCost !== null && money >= dogCost && !this.isBusy;
+    const curDogStats = hasDog ? getPlayerDogStats(dogLvl) : null;
+    const nextDogStats = !hasDog
+      ? getPlayerDogStats(1)
+      : dogMax
+        ? null
+        : getPlayerDogStats(dogLvl + 1);
+
+    // 3. Patrol Boots Card (Lv 0 -> 5)
+    const bootsLvl = u.bootsLevel;
+    const bootsMax = bootsLvl >= 5;
+    const bootsCost = bootsMax ? null : GUARD_BOOTS_COSTS[bootsLvl];
+    const bootsCanAfford = bootsCost !== null && money >= bootsCost && !this.isBusy;
+
+    // 4. Patrol Gun Card (Lv 0 -> 5)
+    const gunLvl = u.gunLevel;
+    const gunMax = gunLvl >= 5;
+    const gunCost = gunMax ? null : GUARD_GUN_COSTS[gunLvl];
+    const gunCanAfford = gunCost !== null && money >= gunCost && !this.isBusy;
+    const gunCdCur = Math.max(0.75, 1.2 - gunLvl * 0.09).toFixed(2);
+    const gunCdNext = gunMax ? 'MAX' : Math.max(0.75, 1.2 - (gunLvl + 1) * 0.09).toFixed(2);
+
+    const makePips = (lvl: number, max = 5) =>
+      Array.from({ length: max }, (_, idx) => {
+        const filled = idx < lvl;
+        return `<span class="h-1.5 flex-1 rounded-full ${filled ? 'bg-sky-400' : 'bg-white/15'}"></span>`;
+      }).join('');
+
+    const feedbackBanner = this.feedbackMessage
+      ? `
+        <div class="mb-3 rounded-xl px-3.5 py-2 text-xs font-semibold border ${
+          this.feedbackKind === 'success'
+            ? 'bg-emerald-500/20 border-emerald-400/45 text-emerald-200'
+            : 'bg-rose-500/20 border-rose-400/45 text-rose-200'
+        }">
+          ${this.feedbackMessage}
+        </div>
+      `
+      : '';
+
+    this.overlay.innerHTML = `
+      <div class="w-full max-w-4xl max-h-[92vh] overflow-y-auto rounded-3xl bg-[#0d1424] border border-sky-400/30 shadow-[0_24px_85px_rgba(0,0,0,0.85)] text-white p-5">
+        <!-- Header -->
+        <div class="flex flex-wrap items-center justify-between gap-3 pb-3.5 border-b border-white/10">
+          <div>
+            <div class="flex items-center gap-2.5">
+              <h2 class="text-lg font-extrabold tracking-wide text-sky-200">TRẠM TRANG BỊ PHE BẢO VỆ</h2>
+              <span class="px-2 py-0.5 rounded-full text-[10px] font-bold uppercase bg-sky-500/20 text-sky-300 border border-sky-400/40">☁️ Neon DB Sync</span>
+            </div>
+            <p class="text-xs text-white/60 mt-0.5">Nâng cấp Đèn Pin xuyên màn đêm, mua & huấn luyện Chó đánh hơi xuyên bụi cây, Giày & Súng tuần tra</p>
+          </div>
+
+          <div class="flex items-center gap-3">
+            <div class="rounded-xl bg-sky-400/15 border border-sky-300/40 px-3.5 py-1.5 text-right">
+              <div class="text-[10px] uppercase tracking-wider text-sky-200/75 leading-none">Ngân quỹ Bảo Vệ</div>
+              <div id="shop-money-display" class="font-mono font-extrabold text-lg text-sky-300 leading-tight">$${money}</div>
+            </div>
+            <button
+              type="button"
+              id="shop-close-btn"
+              class="px-3 py-2 rounded-xl bg-white/10 hover:bg-white/20 text-xs font-bold text-white/90 border border-white/15 cursor-pointer transition"
+            >
+              ✕ Đóng
+            </button>
+          </div>
+        </div>
+
+        <div class="mt-3.5">
+          ${feedbackBanner}
+
+          <!-- Guard Stats & Economy Reference -->
+          <div class="grid grid-cols-2 sm:grid-cols-4 gap-2.5 mb-4">
+            <div class="rounded-xl bg-black/35 border border-white/10 px-3 py-2">
+              <div class="text-[10px] uppercase text-white/50">Trộm đã bắt</div>
+              <div class="font-mono font-extrabold text-base text-emerald-300">${profile.stats.thievesCaught}</div>
+            </div>
+            <div class="rounded-xl bg-black/35 border border-white/10 px-3 py-2">
+              <div class="text-[10px] uppercase text-white/50">Phát bắn/cắn trúng</div>
+              <div class="font-mono font-extrabold text-base text-sky-300">${profile.stats.hitsLanded}</div>
+            </div>
+            <div class="rounded-xl bg-black/35 border border-white/10 px-3 py-2">
+              <div class="text-[10px] uppercase text-white/50">Tổng thu nhập</div>
+              <div class="font-mono font-extrabold text-base text-amber-300">$${profile.stats.totalEarned}</div>
+            </div>
+            <div class="rounded-xl bg-sky-500/10 border border-sky-400/25 px-3 py-2 text-[10px] text-sky-100/85 leading-snug">
+              <div>💰 Trúng: <strong class="text-amber-300">+$15</strong> · Hạ gục: <strong class="text-emerald-300">+$80 + 50%</strong></div>
+              <div class="mt-0.5">🚶 Tuần tra: <strong class="text-sky-300">+$10 / 25s</strong></div>
+            </div>
+          </div>
+
+          <!-- 4 Guard Upgrade Cards -->
+          <div class="grid grid-cols-1 md:grid-cols-2 gap-3.5">
+            <!-- CARD 1: FLASHLIGHT -->
+            <div class="rounded-2xl bg-white/5 border border-sky-400/25 p-4 flex flex-col justify-between gap-3">
+              <div>
+                <div class="flex items-start justify-between gap-2">
+                  <div class="flex items-center gap-2.5">
+                    <span class="text-2xl leading-none">🔦</span>
+                    <div>
+                      <div class="text-sm font-extrabold text-sky-100">Nâng Cấp Đèn Pin Xanh</div>
+                      <div class="text-[11px] text-white/55 font-mono">Cấp ${flLvl} / 5</div>
+                    </div>
+                  </div>
+                  <span class="text-[11px] font-mono px-2 py-0.5 rounded bg-sky-500/20 text-sky-200 border border-sky-400/35">${flCurText}</span>
+                </div>
+                <div class="flex items-center gap-1 mt-2">${makePips(flLvl)}</div>
+                <p class="text-xs text-white/65 mt-2 leading-relaxed">
+                  Tăng khoảng cách chiếu sáng xuyên sương đêm (<strong class="text-sky-200">36m → 76m</strong>) và mở rộng góc quét (<strong class="text-sky-200">22° → 32°</strong>).
+                </p>
+              </div>
+              <div class="flex items-center justify-between gap-2 pt-2.5 border-t border-white/10">
+                <div class="text-[11px] font-mono text-white/70">
+                  ${flMax ? '<span class="text-emerald-300 font-bold">Đã tối đa</span>' : `Kế tiếp: <span class="text-sky-300 font-bold">${flNextText}</span>`}
+                </div>
+                <button
+                  type="button"
+                  data-guard-buy="flashlightLevel"
+                  ${flMax || !flCanAfford ? 'disabled' : ''}
+                  class="px-3.5 py-1.5 rounded-xl text-xs font-extrabold font-mono transition ${
+                    flMax
+                      ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-400/30 cursor-default'
+                      : flCanAfford
+                        ? 'bg-gradient-to-r from-sky-400 to-cyan-300 hover:brightness-110 text-[#0c1220] shadow-[0_0_16px_rgba(56,189,248,0.35)] cursor-pointer'
+                        : 'bg-white/10 text-white/40 border border-white/10 cursor-not-allowed'
+                  }"
+                >
+                  ${flMax ? 'MAX' : this.isBusy ? '...' : `Nâng $${flCost}`}
+                </button>
+              </div>
+            </div>
+
+            <!-- CARD 2: GUARD DOG (BUY $150 -> UPGRADE LV 1..5) -->
+            <div class="rounded-2xl p-4 flex flex-col justify-between gap-3 border ${
+              hasDog
+                ? 'bg-emerald-500/10 border-emerald-400/35'
+                : 'bg-amber-500/10 border-amber-400/40'
+            }">
+              <div>
+                <div class="flex items-start justify-between gap-2">
+                  <div class="flex items-center gap-2.5">
+                    <span class="text-2xl leading-none">${hasDog ? '🦴' : '🐕'}</span>
+                    <div>
+                      <div class="text-sm font-extrabold text-amber-100">
+                        ${hasDog ? 'Nâng Cấp Chó Bảo Vệ' : 'Mua Chó Bảo Vệ'}
+                      </div>
+                      <div class="text-[11px] text-white/60 font-mono">
+                        ${hasDog ? `Đang sở hữu • Cấp ${dogLvl} / 5` : 'Chưa mở khóa'}
+                      </div>
+                    </div>
+                  </div>
+                  <span class="text-[11px] font-mono px-2 py-0.5 rounded bg-black/40 text-amber-200 border border-amber-300/35">
+                    ${curDogStats ? `${curDogStats.speed.toFixed(1)}m/s · ${curDogStats.sniffRange}m` : 'Mở $150'}
+                  </span>
+                </div>
+                <div class="flex items-center gap-1 mt-2">${makePips(dogLvl)}</div>
+                <p class="text-xs text-white/75 mt-2 leading-relaxed">
+                  ${
+                    hasDog && curDogStats
+                      ? `Chó 3D tự nhảy rào 1.2m & <strong class="text-emerald-300">đánh hơi xuyên bụi ẩn nấp</strong>! Hiện tại: tốc <strong>${curDogStats.speed.toFixed(2)} m/s</strong> · mũi <strong>${curDogStats.sniffRange}m</strong> · cắn <strong>${curDogStats.biteDamage} HP</strong> · choáng chỉ <strong>${curDogStats.stunDurationSec.toFixed(1)}s</strong>.`
+                      : `Triệu hồi 1 chú <strong class="text-amber-200">Chó Bảo Vệ 3D</strong> chạy theo chủ, tự nhảy qua hàng rào gỗ 1.2m, <strong class="text-emerald-300">đánh hơi thấy Ăn Trộm trong bụi cây</strong>, sủa báo động và lao vào cắn!`
+                  }
+                </p>
+              </div>
+              <div class="flex items-center justify-between gap-2 pt-2.5 border-t border-white/10">
+                <div class="text-[11px] font-mono text-white/70">
+                  ${
+                    dogMax
+                      ? '<span class="text-emerald-300 font-bold">Chó Tinh Nhuệ MAX</span>'
+                      : nextDogStats
+                        ? `Kế: <span class="text-amber-300 font-bold">${nextDogStats.speed.toFixed(1)}m/s · ${nextDogStats.sniffRange}m · ${nextDogStats.biteDamage}HP</span>`
+                        : ''
+                  }
+                </div>
+                <button
+                  type="button"
+                  data-guard-buy="${dogItemKey}"
+                  ${dogMax || !dogCanAfford ? 'disabled' : ''}
+                  class="px-3.5 py-1.5 rounded-xl text-xs font-extrabold font-mono transition shrink-0 ${
+                    dogMax
+                      ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-400/30 cursor-default'
+                      : dogCanAfford
+                        ? 'bg-gradient-to-r from-amber-400 to-yellow-300 hover:brightness-110 text-[#12101c] shadow-[0_0_16px_rgba(251,191,36,0.4)] cursor-pointer'
+                        : 'bg-white/10 text-white/40 border border-white/10 cursor-not-allowed'
+                  }"
+                >
+                  ${dogMax ? 'MAX' : this.isBusy ? '...' : hasDog ? `Nâng $${dogCost}` : `Mua $${dogCost}`}
+                </button>
+              </div>
+            </div>
+
+            <!-- CARD 3: PATROL BOOTS -->
+            <div class="rounded-2xl bg-white/5 border border-white/15 p-4 flex flex-col justify-between gap-3">
+              <div>
+                <div class="flex items-start justify-between gap-2">
+                  <div class="flex items-center gap-2.5">
+                    <span class="text-2xl leading-none">👟</span>
+                    <div>
+                      <div class="text-sm font-extrabold text-sky-100">Giày Tuần Tra</div>
+                      <div class="text-[11px] text-white/55 font-mono">Cấp ${bootsLvl} / 5</div>
+                    </div>
+                  </div>
+                  <span class="text-[11px] font-mono px-2 py-0.5 rounded bg-white/10 text-emerald-300">+${bootsLvl * 8}% · ${100 + bootsLvl * 20} TL</span>
+                </div>
+                <div class="flex items-center gap-1 mt-2">${makePips(bootsLvl)}</div>
+                <p class="text-xs text-white/65 mt-2 leading-relaxed">
+                  Tăng tốc độ chạy đuổi bắt (<strong class="text-sky-200">+8%/cấp</strong>) và thể lực tối đa (<strong class="text-sky-200">+20 TL/cấp</strong>).
+                </p>
+              </div>
+              <div class="flex items-center justify-between gap-2 pt-2.5 border-t border-white/10">
+                <div class="text-[11px] font-mono text-white/70">
+                  ${bootsMax ? '<span class="text-emerald-300 font-bold">Đã tối đa</span>' : `Kế: <span class="text-sky-300 font-bold">+${(bootsLvl + 1) * 8}% · ${100 + (bootsLvl + 1) * 20} TL</span>`}
+                </div>
+                <button
+                  type="button"
+                  data-guard-buy="bootsLevel"
+                  ${bootsMax || !bootsCanAfford ? 'disabled' : ''}
+                  class="px-3.5 py-1.5 rounded-xl text-xs font-extrabold font-mono transition ${
+                    bootsMax
+                      ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-400/30 cursor-default'
+                      : bootsCanAfford
+                        ? 'bg-sky-400 hover:bg-sky-300 text-[#0c1220] shadow-[0_0_14px_rgba(56,189,248,0.3)] cursor-pointer'
+                        : 'bg-white/10 text-white/40 border border-white/10 cursor-not-allowed'
+                  }"
+                >
+                  ${bootsMax ? 'MAX' : this.isBusy ? '...' : `Nâng $${bootsCost}`}
+                </button>
+              </div>
+            </div>
+
+            <!-- CARD 4: PATROL GUN -->
+            <div class="rounded-2xl bg-white/5 border border-white/15 p-4 flex flex-col justify-between gap-3">
+              <div>
+                <div class="flex items-start justify-between gap-2">
+                  <div class="flex items-center gap-2.5">
+                    <span class="text-2xl leading-none">🔫</span>
+                    <div>
+                      <div class="text-sm font-extrabold text-sky-100">Nâng Cấp Súng Tuần Tra</div>
+                      <div class="text-[11px] text-white/55 font-mono">Cấp ${gunLvl} / 5</div>
+                    </div>
+                  </div>
+                  <span class="text-[11px] font-mono px-2 py-0.5 rounded bg-white/10 text-cyan-200">${gunCdCur}s · ${34 + gunLvl * 4}m/s</span>
+                </div>
+                <div class="flex items-center gap-1 mt-2">${makePips(gunLvl)}</div>
+                <p class="text-xs text-white/65 mt-2 leading-relaxed">
+                  Giảm hồi chiêu bắn (<strong class="text-cyan-200">1.20s → 0.75s</strong>) và tăng tốc độ bay tia đạn (<strong class="text-cyan-200">34 → 54 m/s</strong>).
+                </p>
+              </div>
+              <div class="flex items-center justify-between gap-2 pt-2.5 border-t border-white/10">
+                <div class="text-[11px] font-mono text-white/70">
+                  ${gunMax ? '<span class="text-emerald-300 font-bold">Đã tối đa</span>' : `Kế: <span class="text-cyan-300 font-bold">${gunCdNext}s · ${34 + (gunLvl + 1) * 4}m/s</span>`}
+                </div>
+                <button
+                  type="button"
+                  data-guard-buy="gunLevel"
+                  ${gunMax || !gunCanAfford ? 'disabled' : ''}
+                  class="px-3.5 py-1.5 rounded-xl text-xs font-extrabold font-mono transition ${
+                    gunMax
+                      ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-400/30 cursor-default'
+                      : gunCanAfford
+                        ? 'bg-cyan-400 hover:bg-cyan-300 text-[#0c1220] shadow-[0_0_14px_rgba(34,211,238,0.3)] cursor-pointer'
+                        : 'bg-white/10 text-white/40 border border-white/10 cursor-not-allowed'
+                  }"
+                >
+                  ${gunMax ? 'MAX' : this.isBusy ? '...' : `Nâng $${gunCost}`}
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Footer -->
+        <div class="mt-4 pt-3 border-t border-white/10 flex flex-wrap items-center justify-between gap-3 text-xs text-white/55">
+          <span>Nhấn <kbd class="px-1.5 py-0.5 rounded bg-white/15 text-sky-200 font-semibold">ESC</kbd> hoặc <kbd class="px-1.5 py-0.5 rounded bg-white/15 text-sky-200 font-semibold">B</kbd> để đóng</span>
+          <button
+            type="button"
+            id="shop-resume-btn"
+            class="px-4 py-1.5 rounded-lg bg-sky-500/25 hover:bg-sky-500/40 border border-sky-400/45 text-sky-200 font-bold cursor-pointer transition"
+          >
+            Tiếp tục tuần tra
+          </button>
+        </div>
+      </div>
+    `;
+
+    this.bindGuardActions();
+  }
+
+  private bindGuardActions(): void {
+    document.getElementById('shop-close-btn')?.addEventListener('click', () => this.close());
+    document.getElementById('shop-resume-btn')?.addEventListener('click', () => this.close());
+
+    this.overlay.querySelectorAll<HTMLButtonElement>('[data-guard-buy]').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        if (this.isBusy || !this.callbacks.onOnlineGuardBuy) return;
+        const item = btn.dataset.guardBuy as GuardShopItemKey;
+        this.isBusy = true;
+        this.render();
+
+        try {
+          const res = await this.callbacks.onOnlineGuardBuy(item);
+          if (res.ok && res.profile) {
+            this.guardProfile = res.profile;
+            this.audio.playUpgradeSuccess();
+            if (item === 'buyDog') {
+              this.setFeedback(
+                '🐕 Đã triệu hồi Chó Bảo Vệ 3D! Chú chó sẽ chạy theo bạn và đánh hơi xuyên bụi ẩn nấp!',
+                'success'
+              );
+              this.callbacks.onNotice?.('🐕 Đã mở khóa Chó Bảo Vệ!', 'crop');
+            } else if (item === 'dogLevel') {
+              this.setFeedback(
+                `🦴 Đã nâng cấp Chó Bảo Vệ lên Cấp ${res.newLevel}! Tốc độ, tầm đánh hơi & sát thương đều tăng mạnh.`,
+                'success'
+              );
+              this.callbacks.onNotice?.(`🦴 Chó Bảo Vệ Lv.${res.newLevel}!`, 'crop');
+            } else if (item === 'flashlightLevel') {
+              const range = 36 + (res.newLevel ?? 0) * 8;
+              this.setFeedback(
+                `🔦 Đèn Pin Bảo Vệ đã lên Cấp ${res.newLevel} (tầm chiếu ${range}m)!`,
+                'success'
+              );
+              this.callbacks.onNotice?.(`🔦 Đèn Pin Lv.${res.newLevel} (${range}m)!`, 'crop');
+            } else if (item === 'bootsLevel') {
+              this.setFeedback(`👟 Giày Tuần Tra đã lên Cấp ${res.newLevel}!`, 'success');
+              this.callbacks.onNotice?.(`👟 Giày Tuần Tra Lv.${res.newLevel}!`, 'crop');
+            } else if (item === 'gunLevel') {
+              this.setFeedback(`🔫 Súng Tuần Tra đã lên Cấp ${res.newLevel}!`, 'success');
+              this.callbacks.onNotice?.(`🔫 Súng Tuần Tra Lv.${res.newLevel}!`, 'crop');
+            }
+          } else {
+            this.audio.playError();
+            this.setFeedback(res.error ?? 'Chưa đủ tiền để mua/nâng cấp.', 'error');
+          }
+        } finally {
+          this.isBusy = false;
+          if (this.isOpenState) this.render();
+        }
+      });
+    });
+  }
+
+  // =========================================================================
+  // THIEF SHOP UI (OFFLINE localStorage OR ONLINE Neon PostgreSQL)
+  // =========================================================================
+
+  private renderThiefShop(): void {
     const snap = this.gameState.getSnapshot();
     const cropList: CropType[] = ['corn', 'sugarcane', 'durian'];
 
@@ -128,9 +578,9 @@ export class ShopModal {
               <button
                 type="button"
                 data-sell-crop="${type}"
-                ${qty <= 0 ? 'disabled' : ''}
+                ${qty <= 0 || this.isBusy ? 'disabled' : ''}
                 class="px-2.5 py-1.5 rounded-lg text-xs font-bold transition ${
-                  qty > 0
+                  qty > 0 && !this.isBusy
                     ? 'bg-emerald-500/20 hover:bg-emerald-500/35 text-emerald-200 border border-emerald-400/40 cursor-pointer'
                     : 'bg-white/5 text-white/30 border border-white/10 cursor-not-allowed'
                 }"
@@ -143,10 +593,9 @@ export class ShopModal {
       })
       .join('');
 
-    // Highlighted Progression Tools (Knife -> Sugarcane, Stick -> Durian)
     const unlockToolsHtml = UNLOCK_TOOLS_CATALOG.map((tool) => {
       const owned = this.gameState.hasTool(tool.key);
-      const canAfford = snap.money >= tool.cost;
+      const canAfford = snap.money >= tool.cost && !this.isBusy;
       return `
         <div class="rounded-xl p-3.5 flex flex-col justify-between gap-2.5 border ${
           owned
@@ -178,7 +627,7 @@ export class ShopModal {
                     : 'bg-white/10 text-white/40 border border-white/10 cursor-not-allowed'
               }"
             >
-              ${owned ? 'ĐÃ CÓ' : `Mua $${tool.cost}`}
+              ${owned ? 'ĐÃ CÓ' : this.isBusy ? '...' : `Mua $${tool.cost}`}
             </button>
           </div>
         </div>
@@ -189,7 +638,7 @@ export class ShopModal {
       const lvl = snap.upgrades[def.key];
       const isMax = lvl >= def.maxLevel;
       const cost = this.gameState.getUpgradeCost(def.key);
-      const canAfford = cost !== null && snap.money >= cost;
+      const canAfford = cost !== null && snap.money >= cost && !this.isBusy;
       const curStat = def.formatStat(lvl);
       const nextStat = isMax ? 'MAX' : def.formatStat(lvl + 1);
 
@@ -231,7 +680,7 @@ export class ShopModal {
                     : 'bg-white/10 text-white/40 border border-white/10 cursor-not-allowed'
               }"
             >
-              ${isMax ? 'MAX' : `Mua $${cost}`}
+              ${isMax ? 'MAX' : this.isBusy ? '...' : `Mua $${cost}`}
             </button>
           </div>
         </div>
@@ -251,13 +700,15 @@ export class ShopModal {
       : '';
 
     this.overlay.innerHTML = `
-      <div class="w-full max-w-4xl max-h-[92vh] overflow-y-auto rounded-3xl bg-[#131120]/96 border border-white/15 shadow-[0_24px_80px_rgba(0,0,0,0.75)] text-white p-5">
+      <div class="w-full max-w-4xl max-h-[92vh] overflow-y-auto rounded-3xl bg-[#131120] border border-white/15 shadow-[0_24px_80px_rgba(0,0,0,0.75)] text-white p-5">
         <!-- Header -->
         <div class="flex flex-wrap items-center justify-between gap-3 pb-3.5 border-b border-white/10">
           <div>
             <div class="flex items-center gap-2.5">
               <h2 class="text-lg font-extrabold tracking-wide text-amber-200">NGƯỜI THU MUA NÔNG SẢN</h2>
-              <span class="px-2 py-0.5 rounded-full text-[10px] font-bold uppercase bg-emerald-500/20 text-emerald-300 border border-emerald-400/40">Khu An Toàn</span>
+              <span class="px-2 py-0.5 rounded-full text-[10px] font-bold uppercase bg-emerald-500/20 text-emerald-300 border border-emerald-400/40">
+                ${this.isOnlineMode ? '☁️ Lưu Neon DB' : 'Khu An Toàn'}
+              </span>
             </div>
             <p class="text-xs text-white/60 mt-0.5">Bán Ngô → Mua Dao chặt Mía ($60) → Mua Gậy khều Sầu Riêng ($180)</p>
           </div>
@@ -300,9 +751,9 @@ export class ShopModal {
                 <button
                   type="button"
                   id="shop-sell-all-btn"
-                  ${snap.backpackUsed <= 0 ? 'disabled' : ''}
+                  ${snap.backpackUsed <= 0 || this.isBusy ? 'disabled' : ''}
                   class="w-full py-3 rounded-xl text-sm font-extrabold tracking-wide transition ${
-                    snap.backpackUsed > 0
+                    snap.backpackUsed > 0 && !this.isBusy
                       ? 'bg-gradient-to-r from-emerald-400 to-amber-300 hover:brightness-110 text-[#14111f] shadow-[0_0_24px_rgba(52,211,153,0.35)] cursor-pointer'
                       : 'bg-white/10 text-white/35 border border-white/10 cursor-not-allowed'
                   }"
@@ -327,7 +778,7 @@ export class ShopModal {
               <div>
                 <div class="flex items-center justify-between mb-2">
                   <h3 class="text-xs font-bold uppercase tracking-wider text-sky-300">2. Nâng Cấp Chỉ Số</h3>
-                  <span class="text-[11px] text-white/55">Tự động lưu localStorage</span>
+                  <span class="text-[11px] text-white/55">${this.isOnlineMode ? '☁️ Lưu thẳng lên Neon PostgreSQL' : 'Tự động lưu localStorage'}</span>
                 </div>
                 <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                   ${upgradesHtml}
@@ -341,17 +792,23 @@ export class ShopModal {
         <div class="mt-4 pt-3 border-t border-white/10 flex flex-wrap items-center justify-between gap-3 text-xs text-white/55">
           <span>Nhấn <kbd class="px-1.5 py-0.5 rounded bg-white/15 text-amber-200 font-semibold">ESC</kbd> hoặc <kbd class="px-1.5 py-0.5 rounded bg-white/15 text-amber-200 font-semibold">B</kbd> để đóng</span>
           <div class="flex items-center gap-2">
-            <button
-              type="button"
-              id="shop-reset-btn"
-              class="px-3 py-1.5 rounded-lg border text-[11px] font-semibold transition cursor-pointer ${
-                this.confirmResetArmed
-                  ? 'bg-rose-600/80 border-rose-300 text-white'
-                  : 'bg-white/5 hover:bg-rose-500/20 border-white/10 text-white/60 hover:text-rose-200'
-              }"
-            >
-              ${this.confirmResetArmed ? 'Bấm lần nữa để xóa save!' : 'Đặt lại tiến trình'}
-            </button>
+            ${
+              this.isOnlineMode
+                ? ''
+                : `
+                  <button
+                    type="button"
+                    id="shop-reset-btn"
+                    class="px-3 py-1.5 rounded-lg border text-[11px] font-semibold transition cursor-pointer ${
+                      this.confirmResetArmed
+                        ? 'bg-rose-600/80 border-rose-300 text-white'
+                        : 'bg-white/5 hover:bg-rose-500/20 border-white/10 text-white/60 hover:text-rose-200'
+                    }"
+                  >
+                    ${this.confirmResetArmed ? 'Bấm lần nữa để xóa save!' : 'Đặt lại tiến trình'}
+                  </button>
+                `
+            }
             <button
               type="button"
               id="shop-resume-btn"
@@ -364,14 +821,38 @@ export class ShopModal {
       </div>
     `;
 
-    this.bindRenderedActions();
+    this.bindThiefActions();
   }
 
-  private bindRenderedActions(): void {
+  private bindThiefActions(): void {
     document.getElementById('shop-close-btn')?.addEventListener('click', () => this.close());
     document.getElementById('shop-resume-btn')?.addEventListener('click', () => this.close());
 
-    document.getElementById('shop-sell-all-btn')?.addEventListener('click', () => {
+    document.getElementById('shop-sell-all-btn')?.addEventListener('click', async () => {
+      if (this.isOnlineMode && this.callbacks.onOnlineThiefSell) {
+        if (this.isBusy) return;
+        this.isBusy = true;
+        this.render();
+        try {
+          const res = await this.callbacks.onOnlineThiefSell('all');
+          if (res.ok && res.earned && res.totalSold) {
+            this.audio.playCashRegister();
+            this.setFeedback(
+              `☁️ Đã bán ${res.totalSold} nông sản (+$${res.earned}) & lưu vào Neon DB!`,
+              'success'
+            );
+            this.callbacks.onNotice?.(`Bán nông sản: +$${res.earned}`, 'crop');
+          } else {
+            this.audio.playError();
+            this.setFeedback(res.error ?? 'Balo đang trống!', 'error');
+          }
+        } finally {
+          this.isBusy = false;
+          if (this.isOpenState) this.render();
+        }
+        return;
+      }
+
       const res = this.gameState.sellAllCrops();
       if (res.totalSold > 0) {
         this.audio.playCashRegister();
@@ -388,9 +869,34 @@ export class ShopModal {
     });
 
     this.overlay.querySelectorAll<HTMLButtonElement>('[data-sell-crop]').forEach((btn) => {
-      btn.addEventListener('click', () => {
+      btn.addEventListener('click', async () => {
         const type = btn.dataset.sellCrop as CropType;
         const cfg = CROP_CONFIGS[type];
+
+        if (this.isOnlineMode && this.callbacks.onOnlineThiefSell) {
+          if (this.isBusy) return;
+          this.isBusy = true;
+          this.render();
+          try {
+            const res = await this.callbacks.onOnlineThiefSell(type);
+            if (res.ok && res.earned && res.totalSold) {
+              this.audio.playCashRegister();
+              this.setFeedback(
+                `☁️ Đã bán ${res.totalSold} ${cfg.label} (+$${res.earned}) & lưu Neon DB!`,
+                'success'
+              );
+              this.callbacks.onNotice?.(`+$${res.earned} (${cfg.label})`, 'crop');
+            } else {
+              this.audio.playError();
+              this.setFeedback(res.error ?? 'Không có nông sản này trong balo.', 'error');
+            }
+          } finally {
+            this.isBusy = false;
+            if (this.isOpenState) this.render();
+          }
+          return;
+        }
+
         const res = this.gameState.sellCropType(type);
         if (res.totalSold > 0) {
           this.audio.playCashRegister();
@@ -407,9 +913,34 @@ export class ShopModal {
     });
 
     this.overlay.querySelectorAll<HTMLButtonElement>('[data-buy-tool]').forEach((btn) => {
-      btn.addEventListener('click', () => {
+      btn.addEventListener('click', async () => {
         const key = btn.dataset.buyTool as UnlockToolKey;
         const def = UNLOCK_TOOLS_CATALOG.find((t) => t.key === key);
+
+        if (this.isOnlineMode && this.callbacks.onOnlineThiefBuyTool) {
+          if (this.isBusy) return;
+          this.isBusy = true;
+          this.render();
+          try {
+            const res = await this.callbacks.onOnlineThiefBuyTool(key);
+            if (res.ok && def) {
+              this.audio.playUpgradeSuccess();
+              this.setFeedback(
+                `☁️ Đã mua ${def.title} & lưu Neon DB! Phím [${key === 'knife' ? '1' : '2'}] sẵn sàng trộm & đánh choáng!`,
+                'success'
+              );
+              this.callbacks.onNotice?.(`Mở khóa ${def.title}!`, 'crop');
+            } else {
+              this.audio.playError();
+              this.setFeedback(res.error ?? 'Chưa đủ tiền mua dụng cụ.', 'error');
+            }
+          } finally {
+            this.isBusy = false;
+            if (this.isOpenState) this.render();
+          }
+          return;
+        }
+
         const res = this.gameState.buyTool(key);
         if (res.ok && def) {
           this.audio.playUpgradeSuccess();
@@ -427,9 +958,34 @@ export class ShopModal {
     });
 
     this.overlay.querySelectorAll<HTMLButtonElement>('[data-buy-upgrade]').forEach((btn) => {
-      btn.addEventListener('click', () => {
+      btn.addEventListener('click', async () => {
         const key = btn.dataset.buyUpgrade as UpgradeKey;
         const def = UPGRADE_CATALOG.find((u) => u.key === key);
+
+        if (this.isOnlineMode && this.callbacks.onOnlineThiefBuyUpgrade) {
+          if (this.isBusy) return;
+          this.isBusy = true;
+          this.render();
+          try {
+            const res = await this.callbacks.onOnlineThiefBuyUpgrade(key);
+            if (res.ok && def && res.newLevel !== undefined) {
+              this.audio.playUpgradeSuccess();
+              this.setFeedback(
+                `☁️ Đã nâng ${def.title} lên Cấp ${res.newLevel} (${def.formatStat(res.newLevel)}) & lưu Neon DB!`,
+                'success'
+              );
+              this.callbacks.onNotice?.(`Đã nâng ${def.title} Lv.${res.newLevel}!`, 'crop');
+            } else {
+              this.audio.playError();
+              this.setFeedback(res.error ?? 'Không thể nâng cấp.', 'error');
+            }
+          } finally {
+            this.isBusy = false;
+            if (this.isOpenState) this.render();
+          }
+          return;
+        }
+
         const res = this.gameState.buyUpgrade(key);
         if (res.ok && def && res.newLevel !== undefined) {
           this.audio.playUpgradeSuccess();

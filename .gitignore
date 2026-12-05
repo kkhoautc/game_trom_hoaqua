@@ -1,9 +1,11 @@
 # Dependencies
 node_modules/
+server/node_modules/
 
 # Build output
 dist/
 dist-ssr/
+server/dist/
 
 # Vite & Vercel caches
 .vite/
@@ -18,4 +20,7 @@ Thumbs.db
 # Environment files
 .env
 .env.*
+server/.env
+server/.env.*
 !.env.example
+!server/.env.example

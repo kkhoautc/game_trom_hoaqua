@@ -190,7 +190,32 @@ export interface EngineStats {
   triangles: number;
 }
 
+export interface RemotePlayerMinimapSnapshot {
+  socketId: string;
+  username: string;
+  role: 'thief' | 'guard';
+  x: number;
+  z: number;
+  yaw: number;
+  isFlashlightOn: boolean;
+  flashlightRange: number;
+  flashlightHalfAngle: number;
+  isHiddenInBush: boolean;
+  isSpotted: boolean;
+  isHarvestingNoise: boolean;
+}
+
+export interface GuardSensorAlert {
+  active: boolean;
+  kind: 'none' | 'harvest_noise' | 'flashlight_clash' | 'thief_seen';
+  label: string;
+  distance: number;
+  targetX: number;
+  targetZ: number;
+}
+
 export interface PlayerTelemetry {
+  role: 'thief' | 'guard';
   stamina: number;
   maxStamina: number;
   isSprinting: boolean;
@@ -199,9 +224,13 @@ export interface PlayerTelemetry {
   isHarvesting: boolean;
   isGrounded: boolean;
   isFlashlightOn: boolean;
+  flashlightRange: number;
+  flashlightHalfAngle: number;
   isHiddenInBush: boolean;
   equippedWeapon: EquippedWeapon;
   isAttacking: boolean;
+  gunCooldownRatio: number; // 0 = ready, 1 = just fired
+  stunRemaining: number; // seconds remaining if Guard was stunned by Thief melee
   speed: number;
   position: { x: number; y: number; z: number };
   yaw: number;
