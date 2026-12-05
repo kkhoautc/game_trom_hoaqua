@@ -10,7 +10,7 @@ import { GameRoom } from './GameRoom';
 const PORT = Number(process.env.PORT) || 3001;
 const allowedOrigins = (process.env.CLIENT_ORIGIN || 'http://localhost:5173,http://localhost:5174')
   .split(',')
-  .map((o) => o.trim())
+  .map((o) => o.trim().replace(/\/+$/, ''))
   .filter(Boolean);
 
 const app = express();
