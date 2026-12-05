@@ -52,11 +52,11 @@ const CLIP_MATCH_RULES: Record<AnimationSlot, string[]> = {
   idle: ['idle', 'stand', 'breathe'],
   walk: ['walk'],
   run: ['run', 'gallop', 'sprint'],
-  jump: ['jump'],
-  attack: ['swordslash', 'attack', 'slash', 'headbutt', 'bite', 'kick', 'punch', 'shoot'],
+  jump: ['gallop_jump', 'jump'],
+  attack: ['attack', 'swordslash', 'bite', 'slash', 'headbutt', 'kick', 'punch', 'shoot'],
   shoot: ['shoot', 'attack', 'punch'],
   harvest: ['pickup', 'interact', 'gather', 'work', 'punch'],
-  stun: ['recievehit', 'receivehit', 'hit', 'defeat', 'dizzy', 'stun'],
+  stun: ['idle_hitreact1', 'recievehit', 'receivehit', 'hit', 'defeat', 'dizzy', 'stun'],
 };
 
 function findBestClip(

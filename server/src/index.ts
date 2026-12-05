@@ -56,6 +56,7 @@ app.get('/api/room', (_req, res) => {
   res.json({
     ok: true,
     mapSeed: gameRoom.mapSeed,
+    roster: gameRoom.getRoster(),
   });
 });
 

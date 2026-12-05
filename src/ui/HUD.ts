@@ -12,6 +12,7 @@ import type {
   NPCSnapshot,
   PlayerTelemetry,
   RemotePlayerMinimapSnapshot,
+  RoomRoster,
 } from '../types';
 import type { GuardProfile, PlayerRole } from '../network/ApiClient';
 import { CROP_CONFIGS } from '../game/GameState';
@@ -79,6 +80,8 @@ export class HUD {
 
   private readonly dangerBannerEl: HTMLElement;
   private readonly dangerTextEl: HTMLElement;
+  private readonly rosterGuardTextEl: HTMLElement;
+  private readonly rosterThiefTextEl: HTMLElement;
   private readonly barkBadgeEl: HTMLElement;
   private readonly barkReasonTextEl: HTMLElement;
   private readonly shopBlockedBannerEl: HTMLElement;
@@ -197,6 +200,8 @@ export class HUD {
 
     this.dangerBannerEl = document.getElementById('hud-danger-banner')!;
     this.dangerTextEl = document.getElementById('hud-danger-text')!;
+    this.rosterGuardTextEl = document.getElementById('hud-roster-guard')!;
+    this.rosterThiefTextEl = document.getElementById('hud-roster-thief')!;
     this.barkBadgeEl = document.getElementById('hud-bark-badge')!;
     this.barkReasonTextEl = document.getElementById('hud-bark-reason-text')!;
     this.shopBlockedBannerEl = document.getElementById('hud-shop-blocked-banner')!;
@@ -399,11 +404,11 @@ export class HUD {
             </div>
             <div class="flex items-start gap-2">
               <span>🌿</span>
-              <span><strong>24 Bảo vệ & Bụi to ẩn nấp:</strong> <strong class="text-yellow-300">16 Chủ ruộng (Áo Vàng)</strong> trông 1.5× ruộng nhà + <strong class="text-sky-300">8 Tuần tra (Áo Xanh)</strong> đi tuần <strong>4 ruộng hình vuông (2×2)</strong>. Chui vào bụi to rìa ruộng để né người (nhưng <strong class="text-rose-300">không né được Chó</strong>)!</span>
+              <span><strong>10 Bảo vệ & 5 Trộm (tự động bù Bot):</strong> <strong class="text-yellow-300">6 Chủ ruộng (Áo Vàng)</strong> + <strong class="text-sky-300">4 Tuần tra (Áo Xanh)</strong> kèm <strong class="text-orange-300">4 Sói Bảo Vệ (Wolf.gltf)</strong>. Chui vào bụi to rìa ruộng để né người (nhưng <strong class="text-rose-300">không né được Sói</strong>)!</span>
             </div>
             <div class="flex items-start gap-2">
-              <span>🐕</span>
-              <span><strong>Chó tốc độ gấp 2× & Vũ khí [1/2]:</strong> Chó bảo vệ chạy rất nhanh! Dùng <kbd class="px-1 rounded bg-white/15 text-amber-200">1</kbd>/<kbd class="px-1 rounded bg-white/15 text-emerald-200">2</kbd> đổi Dao/Gậy và <kbd class="px-1 rounded bg-white/15 text-rose-200">Q</kbd> / Click để <strong>đánh choáng Chó (3.5–4.5s) hoặc Bảo vệ (5s)</strong>!</span>
+              <span>🐺</span>
+              <span><strong>Sói tốc độ gấp 2× & Vũ khí [1/2]:</strong> Sói bảo vệ chạy rất nhanh! Dùng <kbd class="px-1 rounded bg-white/15 text-amber-200">1</kbd>/<kbd class="px-1 rounded bg-white/15 text-emerald-200">2</kbd> đổi Dao/Gậy và <kbd class="px-1 rounded bg-white/15 text-rose-200">Q</kbd> / Click để <strong>đánh choáng Sói (3.5–4.5s) hoặc Bảo vệ (5s)</strong>!</span>
             </div>
             <div class="flex items-start gap-2">
               <span>🦘</span>
@@ -512,8 +517,17 @@ export class HUD {
         </div>
       </div>
 
-      <!-- Top-Center Stack: Dog Bark Alert, Detection Reason Banner, Shop Blocked & Buyer Compass -->
+      <!-- Top-Center Stack: Room Quota Roster + Dog Bark Alert + Detection Banner + Compass -->
       <div class="fixed top-4 left-1/2 -translate-x-1/2 flex flex-col items-center gap-2 pointer-events-none">
+        <div
+          id="hud-roster-pill"
+          class="bg-[#12101f]/86 border border-white/15 rounded-full px-3.5 py-1 shadow-xl flex items-center gap-2.5 text-[11px] font-bold tracking-wide whitespace-nowrap"
+        >
+          <span id="hud-roster-guard" class="text-sky-300">👮 Bảo vệ: 10 (0 Người / 10 Bot)</span>
+          <span class="text-white/25">|</span>
+          <span id="hud-roster-thief" class="text-amber-300">🥷 Trộm: 5 (1 Người / 4 Bot)</span>
+        </div>
+
         <div
           id="hud-bark-badge"
           class="hidden bg-orange-950/92 border border-amber-400/75 rounded-full px-4 py-1.5 shadow-[0_0_25px_rgba(251,146,60,0.55)] flex items-center gap-2 animate-bounce"
@@ -872,7 +886,8 @@ export class HUD {
     safeZoneRadius: number,
     shopOpen: boolean,
     remotePlayers: RemotePlayerMinimapSnapshot[] = [],
-    guardSensor?: GuardSensorAlert
+    guardSensor?: GuardSensorAlert,
+    roster?: RoomRoster | null
   ): void {
     this.worldMinX = -mapExtent;
     this.worldMaxX = mapExtent;
@@ -1218,7 +1233,12 @@ export class HUD {
       }
     }
 
-    // 9. Stats
+    // 9. Stats & Room Quota Roster Pill
+    if (roster) {
+      this.rosterGuardTextEl.textContent = `👮 Bảo vệ: ${roster.totalGuards} (${roster.humanGuards} Người / ${roster.botGuards} Bot)`;
+      this.rosterThiefTextEl.textContent = `🥷 Trộm: ${roster.totalThieves} (${roster.humanThieves} Người / ${roster.botThieves} Bot)`;
+    }
+
     const totalGuards = guards.length;
     this.statFpsEl.textContent = String(stats.fps);
     const fpsCls =
@@ -1231,12 +1251,17 @@ export class HUD {
     this.statCallsEl.textContent = String(stats.drawCalls);
 
     if (this.sessionMode === 'online') {
-      const onlineTotal = remotePlayers.length + 1;
+      const totalHumans = roster
+        ? roster.humanGuards + roster.humanThieves
+        : remotePlayers.filter((r) => !r.isBot).length + 1;
+      const totalBots = roster
+        ? roster.botGuards + roster.botThieves
+        : totalGuards + remotePlayers.filter((r) => r.isBot).length;
       if (!isGuard && danger.chaseCount > 0) {
         this.statGuardsEl.textContent = `${danger.chaseCount} AI ĐUỔI`;
         this.statGuardsEl.className = 'text-rose-400 font-bold truncate';
       } else {
-        this.statGuardsEl.textContent = `🌐 ${onlineTotal} Online · ${totalGuards} AI`;
+        this.statGuardsEl.textContent = `🌐 ${totalHumans} Người · ${totalBots} Bot`;
         this.statGuardsEl.className = 'text-emerald-300 font-bold truncate';
       }
     } else {
@@ -1245,7 +1270,7 @@ export class HUD {
           ? `${danger.chaseCount}/${totalGuards} ĐUỔI`
           : danger.alertCount > 0
             ? `${danger.alertCount}/${totalGuards} CẢNH BÁO`
-            : '16 Vàng · 8 Xanh';
+            : '6 Vàng · 4 Xanh';
       this.statGuardsEl.className =
         danger.chaseCount > 0
           ? 'text-rose-400 font-bold truncate'

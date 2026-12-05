@@ -130,7 +130,7 @@ export class PlayerDogManager {
     });
     const sprite = new THREE.Sprite(mat);
     sprite.scale.set(1.8, 0.4, 1);
-    sprite.position.set(0, 1.45, 0);
+    sprite.position.set(0, 1.3, 0);
     return sprite;
   }
 
@@ -207,7 +207,8 @@ export class PlayerDogManager {
 
     if (DEFAULT_DOG_MODEL_ENTRY) {
       void ModelLoader.loadCharacterInstance(DEFAULT_DOG_MODEL_ENTRY.fileName, {
-        targetHeight: 0.96,
+        targetHeight: 0.85,
+        rotationY: DEFAULT_DOG_MODEL_ENTRY.rotationY,
         castShadow: false,
         receiveShadow: false,
       }).then((inst) => {
@@ -218,7 +219,7 @@ export class PlayerDogManager {
         createdDog.gltf = inst;
         createdDog.rig.bodyPivot.visible = false;
         createdDog.rig.group.add(inst.root);
-        createdDog.rig.stunHalo.position.set(0, 1.24, 0);
+        createdDog.rig.stunHalo.position.set(0, 1.08, 0.25);
       });
     }
   }
@@ -345,7 +346,8 @@ export class PlayerDogManager {
 
     if (DEFAULT_DOG_MODEL_ENTRY) {
       void ModelLoader.loadCharacterInstance(DEFAULT_DOG_MODEL_ENTRY.fileName, {
-        targetHeight: 0.96,
+        targetHeight: 0.85,
+        rotationY: DEFAULT_DOG_MODEL_ENTRY.rotationY,
         castShadow: false,
         receiveShadow: false,
       }).then((inst) => {
@@ -356,7 +358,7 @@ export class PlayerDogManager {
         remoteDog.gltf = inst;
         remoteDog.rig.bodyPivot.visible = false;
         remoteDog.rig.group.add(inst.root);
-        remoteDog.rig.stunHalo.position.set(0, 1.24, 0);
+        remoteDog.rig.stunHalo.position.set(0, 1.08, 0.25);
       });
     }
   }
@@ -440,6 +442,7 @@ export class PlayerDogManager {
     ) {
       dog.isJumping = true;
       dog.jumpElapsed = 0;
+      dog.gltf?.animator.playOneShot('jump', PlayerDogManager.JUMP_DURATION);
     }
 
     if (dog.isJumping) {

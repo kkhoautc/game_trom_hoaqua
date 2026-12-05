@@ -2,25 +2,35 @@ import './style.css';
 import { AudioSynth } from './game/AudioSynth';
 import { Engine } from './game/Engine';
 import { GameState } from './game/GameState';
-import {
-  NPCManager,
-  type HybridAIMode,
-  type PlayerStealthInput,
-} from './game/NPCManager';
+import { NPCManager, type PlayerStealthInput } from './game/NPCManager';
+import { OfflineThiefBotManager } from './game/OfflineThiefBotManager';
+import { OnlineBotManager } from './game/OnlineBotManager';
 import { Player } from './game/Player';
 import { PlayerDogManager } from './game/PlayerDogManager';
 import { RemotePlayerManager } from './game/RemotePlayerManager';
 import { WorldBuilder } from './game/WorldBuilder';
 import { ApiClient, type GuardProfile } from './network/ApiClient';
 import { SocketClient } from './network/SocketClient';
+import type { DetectionReason, GuardSensorAlert, RoomRoster } from './types';
 import { AuthOverlay, type OnlineSessionSelection } from './ui/AuthOverlay';
 import { HUD } from './ui/HUD';
 import { ShopModal } from './ui/ShopModal';
 
-function computeHybridAIMode(guardOnlineCount: number): HybridAIMode {
-  if (guardOnlineCount >= 3) return 'online_disabled';
-  if (guardOnlineCount === 2) return 'online_minimal';
-  return 'online_light';
+const OFFLINE_DEFAULT_ROSTER: RoomRoster = {
+  targetGuards: 10,
+  humanGuards: 0,
+  botGuards: 10,
+  totalGuards: 10,
+  targetThieves: 5,
+  humanThieves: 1,
+  botThieves: 4,
+  totalThieves: 5,
+};
+
+function mergeGuardSensors(a: GuardSensorAlert, b: GuardSensorAlert): GuardSensorAlert {
+  if (!a.active) return b;
+  if (!b.active) return a;
+  return a.distance <= b.distance ? a : b;
 }
 
 function bootstrap(): void {
@@ -45,10 +55,13 @@ function bootstrap(): void {
   let isOnlineConnected = false;
   let onlineSession: OnlineSessionSelection | null = null;
   let activeGuardProfile: GuardProfile | null = null;
+  let currentRoster: RoomRoster | null = OFFLINE_DEFAULT_ROSTER;
   let lastDamageSource = 'Trúng đạn!';
 
   let player!: Player;
   let npcManager!: NPCManager;
+  let onlineBotManager!: OnlineBotManager;
+  let offlineThiefBotManager!: OfflineThiefBotManager;
   let remotePlayerManager!: RemotePlayerManager;
   let playerDogManager!: PlayerDogManager;
   let socketClient!: SocketClient;
@@ -114,6 +127,9 @@ function bootstrap(): void {
         socketClient.leaveRoom();
         remotePlayerManager.clearAll();
         playerDogManager.clearAll();
+        onlineBotManager.clearAll();
+        offlineThiefBotManager.setEnabled(false);
+        currentRoster = null;
         void authOverlay.refreshAndShowRoleSelect();
       },
     },
@@ -130,7 +146,9 @@ function bootstrap(): void {
     onDeath: (summary) => {
       shopModal.close();
       player.respawnAtSafeZone();
-      npcManager.resetAllAfterPlayerDeath();
+      if (!isOnlineConnected) {
+        npcManager.resetAllAfterPlayerDeath();
+      }
       gameState.isBeingChased = false;
       hud.notifyDeathRespawn(summary);
     },
@@ -246,16 +264,17 @@ function bootstrap(): void {
       onMeleeAttack: (origin, forwardDir, range, stunDuration, knockback, weapon) => {
         audio.playWeaponSwing(weapon);
 
-        // PvP Online Melee: stuns online Guards (3.5s) and Player Guard Dogs (3.5s -> 1.5s)!
+        // PvP & Server Bot Melee (Online): stuns human Guards, human Wolves, Bot Cow Guards & Bot Wolves!
         if (isOnlineConnected) {
           socketClient.emitMelee(
             { x: origin.x, y: origin.y, z: origin.z },
             { x: forwardDir.x, z: forwardDir.z },
             weapon
           );
+          return;
         }
 
-        // AI NPC Melee (Offline + Hybrid Online AI)
+        // Offline AI NPC Melee (10 Cow Guards + 4 Wolves)
         const res = npcManager.handlePlayerMeleeAttack(
           origin,
           forwardDir,
@@ -318,8 +337,10 @@ function bootstrap(): void {
     },
   });
 
-  // 8b. Remote Players 3D Renderer + Player-Owned 3D Guard Dog Manager
+  // 8b. Remote Players + Player-Owned Wolves + Server Online Bots + Offline Bot Thieves
   remotePlayerManager = new RemotePlayerManager(engine.scene, world);
+  onlineBotManager = new OnlineBotManager(engine.scene, world);
+  offlineThiefBotManager = new OfflineThiefBotManager(engine.scene, world);
   playerDogManager = new PlayerDogManager(engine.scene, world, {
     onLocalDogBark: (x, z, inBush, thiefName) => {
       audio.playDogBarkAlert();
@@ -328,8 +349,8 @@ function bootstrap(): void {
       }
       hud.pushToast(
         inBush
-          ? `🐕 Chó của bạn đánh hơi thấy ${thiefName} ĐANG TRỐN TRONG BỤI CÂY!`
-          : `🐕 Chó của bạn phát hiện kẻ trộm ${thiefName} và đang lao tới!`,
+          ? `🐺 Sói của bạn đánh hơi thấy ${thiefName} ĐANG TRỐN TRONG BỤI CÂY!`
+          : `🐺 Sói của bạn phát hiện kẻ trộm ${thiefName} và đang lao tới!`,
         'danger'
       );
     },
@@ -341,7 +362,7 @@ function bootstrap(): void {
     },
   });
 
-  // 8c. Realtime Socket.IO Client (Sync 20Hz + PvP + Dogs + Neon DB Shop)
+  // 8c. Realtime Socket.IO Client (Sync 20Hz Players + 12.5Hz 10/5 Bot Backfill + PvP + Wolves + Neon DB)
   socketClient = new SocketClient({
     onRoomInit: (payload) => {
       isOnlineConnected = true;
@@ -350,8 +371,15 @@ function bootstrap(): void {
       world.applyServerHarvestedCrops(payload.harvestedCrops);
       hud.resetMinimapCache();
 
+      // In Online Mode, server BotEngine + OnlineBotManager authoritatively own ALL 10 Guards & 5 Thieves!
       npcManager.rebuildAfterWorldReset();
-      npcManager.setHybridMode(computeHybridAIMode(payload.guardOnlineCount));
+      npcManager.setHybridMode('online_disabled');
+      offlineThiefBotManager.setEnabled(false);
+      onlineBotManager.clearAll();
+      if (payload.bots) {
+        onlineBotManager.syncSnapshot(payload.bots);
+      }
+      currentRoster = payload.roster ?? payload.bots?.roster ?? null;
 
       activeGuardProfile = payload.profiles.guard;
       gameState.setOnlineCloudMode(true);
@@ -396,15 +424,17 @@ function bootstrap(): void {
       gameStarted = true;
       player.setInputEnabled(true);
 
-      const totalOnline = payload.players.length + 1;
+      const rosterInfo = currentRoster
+        ? `👮 ${currentRoster.humanGuards} Người/${currentRoster.botGuards} Bot · 🥷 ${currentRoster.humanThieves} Người/${currentRoster.botThieves} Bot`
+        : `${payload.players.length + 1} Online`;
       if (payload.role === 'guard') {
         hud.pushToast(
-          `🔦 [${payload.user.username}] Vào Phe Bảo Vệ! Đèn xanh ${Math.round(player.flashlightRange)}m · Bấm [B] mở Shop Bảo Vệ · ${totalOnline} Online.`,
+          `🔦 [${payload.user.username}] Phe Bảo Vệ (${Math.round(player.flashlightRange)}m) · [B] Shop · ${rosterInfo}`,
           'info'
         );
       } else {
         hud.pushToast(
-          `🌽 [${payload.user.username}] Vào Phe Ăn Trộm ($${payload.profiles.thief.money}) · ${totalOnline} Online (Map #${payload.mapSeed}).`,
+          `🌽 [${payload.user.username}] Phe Ăn Trộm ($${payload.profiles.thief.money}) · ${rosterInfo}`,
           'crop'
         );
       }
@@ -417,22 +447,49 @@ function bootstrap(): void {
       hud.pushToast(message, 'danger');
       authOverlay.showRoleSelect();
     },
-    onPlayerJoined: ({ player: joined, guardOnlineCount }) => {
+    onPlayerJoined: ({ player: joined, roster }) => {
       remotePlayerManager.addOrUpdatePlayer(joined, socketClient.getSelfSocketId());
-      npcManager.setHybridMode(computeHybridAIMode(guardOnlineCount));
+      if (roster) currentRoster = roster;
       const roleIcon = joined.role === 'guard' ? '🔦 Bảo Vệ' : '🌽 Ăn Trộm';
-      hud.pushToast(`${roleIcon} ${joined.username} đã vào ruộng!`, 'info');
+      hud.pushToast(`${roleIcon} ${joined.username} đã vào phòng (đã tự động thay 1 Bot)!`, 'info');
     },
-    onPlayerLeft: ({ socketId, username, guardOnlineCount }) => {
+    onPlayerLeft: ({ socketId, username, roster }) => {
       remotePlayerManager.removePlayer(socketId);
       playerDogManager.removeRemoteDog(socketId);
-      npcManager.setHybridMode(computeHybridAIMode(guardOnlineCount));
-      hud.pushToast(`${username} đã rời phòng.`, 'info');
+      if (roster) currentRoster = roster;
+      hud.pushToast(`${username} đã rời phòng (đã tự động bù 1 Bot).`, 'info');
     },
     onPlayersSync: (players) => {
       const selfId = socketClient.getSelfSocketId();
       remotePlayerManager.syncAllPlayers(players, selfId);
       playerDogManager.syncRemoteDogs(players, selfId);
+    },
+    onRoomBots: (snapshot) => {
+      onlineBotManager.syncSnapshot(snapshot);
+      currentRoster = snapshot.roster;
+    },
+    onBotAlert: ({ reason }) => {
+      audio.playDogBarkAlert();
+      hud.triggerDogBarkAlert(reason as DetectionReason);
+    },
+    onBotMeleeStun: ({ guardStunned, wolfStunned, wolfStunSec }) => {
+      if (guardStunned > 0 && wolfStunned > 0) {
+        audio.playGuardStunned();
+        audio.playDogStunned();
+        hud.pushToast(
+          `💫 Đã đánh choáng Bảo Vệ Bò (5s) & Sói AI (${wolfStunSec.toFixed(1)}s) — Chạy ngay!`,
+          'crop'
+        );
+      } else if (wolfStunned > 0) {
+        audio.playDogStunned();
+        hud.pushToast(
+          `💫 Đã đánh choáng Sói Bảo Vệ AI (${wolfStunSec.toFixed(1)}s) — Chạy ngay!`,
+          'crop'
+        );
+      } else if (guardStunned > 0) {
+        audio.playGuardStunned();
+        hud.pushToast('💫 Đã đánh choáng Bảo Vệ Bò AI (5.0s) — Chạy ngay!', 'crop');
+      }
     },
     onCropHarvested: ({ cropId, bySocketId, remainingSec }) => {
       if (bySocketId !== socketClient.getSelfSocketId()) {
@@ -568,6 +625,9 @@ function bootstrap(): void {
       player.setInputEnabled(false);
       remotePlayerManager.clearAll();
       playerDogManager.clearAll();
+      onlineBotManager.clearAll();
+      offlineThiefBotManager.setEnabled(false);
+      currentRoster = null;
       audio.playError();
       hud.pushToast(reason, 'danger');
       authOverlay.showRoleSelect(reason);
@@ -589,9 +649,12 @@ function bootstrap(): void {
       socketClient.leaveRoom();
       remotePlayerManager.clearAll();
       playerDogManager.clearAll();
+      onlineBotManager.clearAll();
       world.onlineCropSync = false;
       gameState.setOnlineCloudMode(false);
       npcManager.setHybridMode('offline_full');
+      offlineThiefBotManager.setEnabled(true, 4);
+      currentRoster = OFFLINE_DEFAULT_ROSTER;
       player.setRole('thief');
       player.setCharacterModel(characterModel);
       engine.setNightVisibilityRange(player.flashlightRange);
@@ -600,7 +663,7 @@ function bootstrap(): void {
       gameStarted = true;
       player.setInputEnabled(true);
       hud.pushToast(
-        '🎮 Chế độ Offline: Bạn đang ở giữa Rừng Ngô! Hái Ngô rồi tìm ánh đèn vàng Người Thu Mua.',
+        '🎮 Chế độ Offline (10 Bảo vệ Bò + 4 Sói / 5 Trộm: bạn + 4 Bot)! Hái Ngô rồi tìm đèn vàng Người Thu Mua.',
         'info'
       );
     },
@@ -644,6 +707,8 @@ function bootstrap(): void {
     gameState,
     player,
     npcManager,
+    onlineBotManager,
+    offlineThiefBotManager,
     remotePlayerManager,
     playerDogManager,
     socketClient,
@@ -652,6 +717,7 @@ function bootstrap(): void {
     apiClient,
     authOverlay,
     getOnlineSession: () => onlineSession,
+    getRoster: () => currentRoster,
   };
 
   const stealthInput: PlayerStealthInput = {
@@ -670,7 +736,7 @@ function bootstrap(): void {
   let netSyncTimer = 0;
   let guardSensorSoundCooldown = 0;
 
-  // 9. High-FPS game loop (dynamic spatial culling + 20Hz Online sync for Players & Dogs!)
+  // 9. High-FPS game loop (dynamic spatial culling + 20Hz Online sync + 10/5 Bot Backfill!)
   engine.addUpdateListener((dt, elapsed) => {
     const cullRadius = Math.max(66, player.flashlightRange + 26);
     world.update(dt, elapsed, player.position, cullRadius);
@@ -685,46 +751,63 @@ function bootstrap(): void {
       stealthInput.isHarvesting = player.isHarvesting();
       stealthInput.harvestNoiseRadius = gameState.getHarvestNoiseRadius();
 
-      npcManager.update(dt, elapsed, stealthInput, engine.camera.position, player.role);
-
-      remotePlayerManager.update(
-        dt,
-        player.role,
-        player.position,
-        player.isFlashlightOn,
-        player.flashlightOrigin,
-        player.flashlightDirection,
-        player.flashlightRange,
-        player.flashlightHalfAngle
-      );
-
-      playerDogManager.update(
-        dt,
-        elapsed,
-        player.position,
-        player.getCharacterYaw(),
-        player.flashlightRange,
-        remotePlayerManager.getRemoteThiefTargets()
-      );
-
-      if (player.role === 'guard') {
-        gameState.isBeingChased = false;
-        guardSensorSoundCooldown = Math.max(0, guardSensorSoundCooldown - dt);
-        const sensor = remotePlayerManager.getGuardSensorAlert();
-        if (sensor.active && sensor.kind === 'harvest_noise' && guardSensorSoundCooldown <= 0) {
-          audio.playHarvestRustle();
-          guardSensorSoundCooldown = 1.8;
-        }
-      } else {
-        const chased = npcManager.isAnyGuardHostile();
-        gameState.isBeingChased = chased;
-
-        const inSafe = world.isInSafeZone(player.position.x, player.position.z);
-        gameState.updateSafeZoneRegen(dt, inSafe);
-      }
-
-      // 20Hz Realtime Position / Flashlight / Dog / Action Sync to Server
       if (isOnlineConnected) {
+        onlineBotManager.update(
+          dt,
+          elapsed,
+          player.role,
+          player.position,
+          engine.camera.position,
+          player.isFlashlightOn,
+          player.flashlightOrigin,
+          player.flashlightDirection,
+          player.flashlightRange,
+          player.flashlightHalfAngle
+        );
+
+        remotePlayerManager.update(
+          dt,
+          player.role,
+          player.position,
+          player.isFlashlightOn,
+          player.flashlightOrigin,
+          player.flashlightDirection,
+          player.flashlightRange,
+          player.flashlightHalfAngle
+        );
+
+        // Guard's owned Wolf.gltf hunts BOTH Human Thieves AND Online Bot Thieves!
+        const allThiefTargets = [
+          ...remotePlayerManager.getRemoteThiefTargets(),
+          ...onlineBotManager.getBotThiefTargets(),
+        ];
+        playerDogManager.update(
+          dt,
+          elapsed,
+          player.position,
+          player.getCharacterYaw(),
+          player.flashlightRange,
+          allThiefTargets
+        );
+
+        if (player.role === 'guard') {
+          gameState.isBeingChased = false;
+          guardSensorSoundCooldown = Math.max(0, guardSensorSoundCooldown - dt);
+          const sensor = mergeGuardSensors(
+            remotePlayerManager.getGuardSensorAlert(),
+            onlineBotManager.getGuardSensorAlert()
+          );
+          if (sensor.active && sensor.kind === 'harvest_noise' && guardSensorSoundCooldown <= 0) {
+            audio.playHarvestRustle();
+            guardSensorSoundCooldown = 1.8;
+          }
+        } else {
+          gameState.isBeingChased = onlineBotManager.isAnyGuardHostileNear(player.position);
+          const inSafe = world.isInSafeZone(player.position.x, player.position.z);
+          gameState.updateSafeZoneRegen(dt, inSafe);
+        }
+
+        // 20Hz Realtime Position / Flashlight / Dog / Action Sync to Server
         netSyncTimer += dt;
         if (netSyncTimer >= 0.05) {
           netSyncTimer = 0;
@@ -757,6 +840,20 @@ function bootstrap(): void {
             }
           }
         }
+      } else {
+        // Offline 10 Cow Guards + 4 Wolves + 4 Offline Bot Thieves (+ 1 Human Thief = 5 Thieves)
+        npcManager.update(dt, elapsed, stealthInput, engine.camera.position, player.role);
+        offlineThiefBotManager.update(
+          dt,
+          player.position,
+          npcManager.getGuardSnapshots(),
+          npcManager.getDogSnapshots()
+        );
+
+        const chased = npcManager.isAnyGuardHostile();
+        gameState.isBeingChased = chased;
+        const inSafe = world.isInSafeZone(player.position.x, player.position.z);
+        gameState.updateSafeZoneRegen(dt, inSafe);
       }
     }
 
@@ -769,12 +866,29 @@ function bootstrap(): void {
 
       const telemetry = player.getTelemetry();
       const snapshot = gameState.getSnapshot();
-      const danger = npcManager.getDangerStatus(player.position);
       const stats = engine.getStats();
-      const guards = npcManager.getGuardSnapshots();
-      const allDogs = [...npcManager.getDogSnapshots(), ...playerDogManager.getMinimapDogs()];
-      const remoteSnapshots = remotePlayerManager.getMinimapSnapshots();
-      const guardSensor = remotePlayerManager.getGuardSensorAlert();
+
+      const danger = isOnlineConnected
+        ? onlineBotManager.getDangerStatus(player.position)
+        : npcManager.getDangerStatus(player.position);
+      const guards = isOnlineConnected
+        ? onlineBotManager.getGuardSnapshots()
+        : npcManager.getGuardSnapshots();
+      const allDogs = isOnlineConnected
+        ? [...onlineBotManager.getWolfSnapshots(), ...playerDogManager.getMinimapDogs()]
+        : npcManager.getDogSnapshots();
+      const remoteSnapshots = isOnlineConnected
+        ? [
+            ...remotePlayerManager.getMinimapSnapshots(),
+            ...onlineBotManager.getThiefBotMinimapSnapshots(),
+          ]
+        : offlineThiefBotManager.getMinimapSnapshots();
+      const guardSensor = isOnlineConnected
+        ? mergeGuardSensors(
+            remotePlayerManager.getGuardSensorAlert(),
+            onlineBotManager.getGuardSensorAlert()
+          )
+        : undefined;
 
       hud.update(
         hudDt,
@@ -791,7 +905,8 @@ function bootstrap(): void {
         world.safeZoneRadius,
         shopModal.isOpen(),
         remoteSnapshots,
-        guardSensor
+        guardSensor,
+        currentRoster
       );
     }
   });

@@ -454,7 +454,7 @@ export class NPCManager {
         });
       }
 
-      // Attach fast procedural/Pug.gltf Guard Dog (EXACT 2x master speed!) to selected minority patrols
+      // Attach fast Wolf.gltf Guard Dog (EXACT 2x master speed!) to the 4 Blue Patrols
       if (opts.hasDog) {
         const sideSign = this.dogs.length % 2 === 0 ? 1 : -1;
         const dogRig = ProceduralAssets.createDogModel();
@@ -491,7 +491,8 @@ export class NPCManager {
         if (DEFAULT_DOG_MODEL_ENTRY) {
           const gen = this.spawnGeneration;
           void ModelLoader.loadCharacterInstance(DEFAULT_DOG_MODEL_ENTRY.fileName, {
-            targetHeight: 0.96,
+            targetHeight: 0.85,
+            rotationY: DEFAULT_DOG_MODEL_ENTRY.rotationY,
             castShadow: false,
             receiveShadow: false,
           }).then((inst) => {
@@ -502,16 +503,20 @@ export class NPCManager {
             dogAgent.gltf = inst;
             dogAgent.rig.bodyPivot.visible = false;
             dogAgent.rig.group.add(inst.root);
-            dogAgent.rig.stunHalo.position.set(0, 1.24, 0);
+            dogAgent.rig.stunHalo.position.set(0, 1.08, 0.25);
           });
         }
       }
     };
 
     // =========================================================================
-    // 1. 16 YELLOW FARMERS (Áo Vàng — Người trông ruộng: 1 per patch, strictly 1.5x patch area)
+    // 1. 6 YELLOW FARMER COWS (Balanced Offline Quota: 6 Farmers + 4 Blue Patrols = 10 Guards!)
+    //    Distributed symmetrically across the 4x4 grid (indices 1, 2, 5, 10, 13, 14).
     // =========================================================================
-    for (const patch of this.world.fieldPatches) {
+    const farmerPatchIndices = [1, 2, 5, 10, 13, 14];
+    for (const patchIdx of farmerPatchIndices) {
+      const patch = this.world.fieldPatches[patchIdx];
+      if (!patch) continue;
       const patchW = patch.maxX - patch.minX;
       const patchD = patch.maxZ - patch.minZ;
       const cx = (patch.minX + patch.maxX) * 0.5;
@@ -560,9 +565,8 @@ export class NPCManager {
     }
 
     // =========================================================================
-    // 2. 8 BLUE PATROL GUARDS (16/2 = 8 NPC Áo Xanh — each roams a 2x2 square of 4 patches!)
-    //    4 corner quadrants + 4 cardinal mid-squares across the 4x4 grid.
-    //    4 of them (1 per corner quadrant) have a 2x-speed Guard Dog!
+    // 2. 4 BLUE PATROL COWS (each roams a 2x2 corner quadrant with its own Wolf.gltf!)
+    //    Total Offline Guards = 6 Yellow Farmers + 4 Blue Patrols = 10 Guards (+ 4 Wolves)!
     // =========================================================================
     const bands: Array<[number, number]> = [
       [-73, -41],
@@ -571,16 +575,10 @@ export class NPCManager {
       [41, 73],
     ];
     const blueSpecs: BluePatrolSpec[] = [
-      // 4 corner 2x2 squares (with companion Guard Dogs!)
       { id: 'patrol_blue_nw', rowStart: 0, colStart: 0, hasDog: true },
       { id: 'patrol_blue_ne', rowStart: 0, colStart: 2, hasDog: true },
       { id: 'patrol_blue_sw', rowStart: 2, colStart: 0, hasDog: true },
       { id: 'patrol_blue_se', rowStart: 2, colStart: 2, hasDog: true },
-      // 4 overlapping cardinal 2x2 squares for intense cross-field patrolling!
-      { id: 'patrol_blue_north', rowStart: 0, colStart: 1 },
-      { id: 'patrol_blue_south', rowStart: 2, colStart: 1 },
-      { id: 'patrol_blue_west', rowStart: 1, colStart: 0 },
-      { id: 'patrol_blue_east', rowStart: 1, colStart: 2 },
     ];
 
     for (const spec of blueSpecs) {
@@ -1567,6 +1565,7 @@ export class NPCManager {
     ) {
       dog.isJumping = true;
       dog.jumpElapsed = 0;
+      dog.gltf?.animator.playOneShot('jump', NPCManager.DOG_JUMP_DURATION);
     }
 
     if (dog.isJumping) {
@@ -1731,6 +1730,7 @@ export class NPCManager {
             dog.biteCooldown <= 0
           ) {
             dog.biteCooldown = NPCManager.DOG_BITE_COOLDOWN;
+            dog.gltf?.animator.playOneShot('attack', 0.36);
             this.callbacks.onDogBite?.(NPCManager.DOG_BITE_DAMAGE);
           }
           break;

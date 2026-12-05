@@ -1,5 +1,5 @@
 import { io, type Socket } from 'socket.io-client';
-import type { CropInventory, CropType } from '../types';
+import type { CropInventory, CropType, RoomRoster } from '../types';
 import type {
   AuthUser,
   GuardProfile,
@@ -59,6 +59,58 @@ export interface SerializedRoomPlayer {
   dog?: SerializedPlayerDog;
 }
 
+export interface SerializedGuardBot {
+  id: string;
+  role: 'farmer' | 'patrol';
+  state: 'PATROL' | 'ALERT' | 'CHASE_SHOOT' | 'RETURN' | 'STUNNED';
+  x: number;
+  y: number;
+  z: number;
+  yaw: number;
+  isMoving: boolean;
+  isJumping: boolean;
+  stunRemaining: number;
+}
+
+export interface SerializedWolfBot {
+  id: string;
+  masterId: string;
+  state: 'FOLLOW' | 'CHASE' | 'STUNNED' | 'RETURN';
+  x: number;
+  y: number;
+  z: number;
+  yaw: number;
+  isJumping: boolean;
+  stunRemaining: number;
+}
+
+export interface SerializedThiefBot {
+  id: string;
+  name: string;
+  modelFile: string;
+  fsmState: 'SEEK_CROP' | 'HARVEST' | 'FLEE_HIDE' | 'SELL' | 'DEAD';
+  x: number;
+  y: number;
+  z: number;
+  yaw: number;
+  isMoving: boolean;
+  isSprinting: boolean;
+  isJumping: boolean;
+  isFlashlightOn: boolean;
+  isHiddenInBush: boolean;
+  isHarvesting: boolean;
+  harvestNoiseRadius: number;
+  hp: number;
+  maxHp: number;
+}
+
+export interface RoomBotsSnapshot {
+  roster: RoomRoster;
+  guardBots: SerializedGuardBot[];
+  wolfBots: SerializedWolfBot[];
+  thiefBots: SerializedThiefBot[];
+}
+
 export interface RoomInitPayload {
   selfSocketId: string;
   mapSeed: number;
@@ -69,6 +121,8 @@ export interface RoomInitPayload {
   players: SerializedRoomPlayer[];
   harvestedCrops: Array<{ cropId: string; remainingSec: number }>;
   guardOnlineCount: number;
+  roster?: RoomRoster;
+  bots?: RoomBotsSnapshot;
 }
 
 export interface RemoteShotPayload {
@@ -138,13 +192,22 @@ export interface SocketClientCallbacks {
   onPlayerJoined?: (payload: {
     player: SerializedRoomPlayer;
     guardOnlineCount: number;
+    roster?: RoomRoster;
   }) => void;
   onPlayerLeft?: (payload: {
     socketId: string;
     username: string;
     guardOnlineCount: number;
+    roster?: RoomRoster;
   }) => void;
   onPlayersSync?: (players: SerializedRoomPlayer[]) => void;
+  onRoomBots?: (snapshot: RoomBotsSnapshot) => void;
+  onBotAlert?: (payload: { botId: string; reason: string }) => void;
+  onBotMeleeStun?: (payload: {
+    guardStunned: number;
+    wolfStunned: number;
+    wolfStunSec: number;
+  }) => void;
   onCropHarvested?: (payload: {
     cropId: string;
     bySocketId: string;
@@ -245,6 +308,18 @@ export class SocketClient {
 
     socket.on('room:players', (players: SerializedRoomPlayer[]) => {
       this.callbacks.onPlayersSync?.(players);
+    });
+
+    socket.on('room:bots', (snapshot: RoomBotsSnapshot) => {
+      this.callbacks.onRoomBots?.(snapshot);
+    });
+
+    socket.on('bot:alert', (payload: { botId: string; reason: string }) => {
+      this.callbacks.onBotAlert?.(payload);
+    });
+
+    socket.on('bot:melee_stun', (payload) => {
+      this.callbacks.onBotMeleeStun?.(payload);
     });
 
     socket.on('crop:harvested', (payload) => {

@@ -64,6 +64,7 @@ const RAW_GLTF_FILES: readonly string[] = [
   'Viking_Male.gltf',
   'Witch.gltf',
   'Wizard.gltf',
+  'Wolf.gltf',
   'Worker_Female.gltf',
   'Worker_Male.gltf',
   'Zombie_Female.gltf',
@@ -72,10 +73,11 @@ const RAW_GLTF_FILES: readonly string[] = [
 
 /**
  * Per-file rotationY overrides (radians) in case any newly dropped .gltf faces -Z instead of +Z.
- * All current Quaternius Stylized Characters natively face +Z (rotationY = 0).
+ * Verified via node matrix inspection: Cow.gltf, Wolf.gltf, and all Quaternius characters face +Z (0).
  */
 export const MODEL_ROTATION_Y_OVERRIDES: Record<string, number> = {
-  // Example: 'CustomModel.gltf': Math.PI,
+  'Wolf.gltf': 0,
+  'Cow.gltf': 0,
 };
 
 function formatDisplayName(fileName: string): string {
@@ -115,16 +117,22 @@ function classifyCategory(fileName: string): CharacterModelEntry['category'] {
 
 export const CHARACTER_CATALOG: CharacterModelEntry[] = RAW_GLTF_FILES.map((fileName) => {
   const id = fileName.replace(/\.(gltf|glb)$/i, '');
+  const isWolf = fileName === 'Wolf.gltf';
   return {
     id,
     fileName,
     url: `/gltf/${fileName}`,
     displayName: formatDisplayName(fileName),
     rotationY: MODEL_ROTATION_Y_OVERRIDES[fileName] ?? 0,
-    targetHeight: 1.7,
+    targetHeight: isWolf ? 0.85 : 1.7,
     category: classifyCategory(fileName),
   };
 });
+
+/** Pool of random models for Bot Thieves (all models EXCEPT Cow.gltf and Wolf.gltf). */
+export const THIEF_BOT_MODEL_FILES: string[] = CHARACTER_CATALOG.filter(
+  (e) => e.fileName !== 'Cow.gltf' && e.fileName !== 'Wolf.gltf'
+).map((e) => e.fileName);
 
 const BY_EXACT_FILE = new Map<string, CharacterModelEntry>();
 const BY_LOWER_KEY = new Map<string, CharacterModelEntry>();
@@ -159,12 +167,13 @@ export function resolveCatalogEntry(nameOrFile?: string | null): CharacterModelE
   return BY_EXACT_FILE.get(trimmed) ?? BY_LOWER_KEY.get(trimmed.toLowerCase()) ?? null;
 }
 
-// Auto-matched default models (exact case-sensitive filenames!)
+// Auto-matched default models (exact case-sensitive filenames for Linux/Vercel!)
 export const DEFAULT_NPC_MODEL_ENTRY: CharacterModelEntry | null =
-  findCatalogModelByKeywords(['cow']);
+  resolveCatalogEntry('Cow.gltf') ?? findCatalogModelByKeywords(['cow']);
 
 export const DEFAULT_DOG_MODEL_ENTRY: CharacterModelEntry | null =
-  findCatalogModelByKeywords(['dog', 'husky', 'wolf', 'pug', 'hound']);
+  resolveCatalogEntry('Wolf.gltf') ??
+  findCatalogModelByKeywords(['wolf', 'dog', 'husky', 'pug', 'hound']);
 
 export const DEFAULT_THIEF_MODEL_ENTRY: CharacterModelEntry =
   resolveCatalogEntry('Casual_Male.gltf') ?? CHARACTER_CATALOG[0];

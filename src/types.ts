@@ -190,10 +190,22 @@ export interface EngineStats {
   triangles: number;
 }
 
+export interface RoomRoster {
+  targetGuards: number;
+  humanGuards: number;
+  botGuards: number;
+  totalGuards: number;
+  targetThieves: number;
+  humanThieves: number;
+  botThieves: number;
+  totalThieves: number;
+}
+
 export interface RemotePlayerMinimapSnapshot {
   socketId: string;
   username: string;
   role: 'thief' | 'guard';
+  isBot?: boolean;
   x: number;
   z: number;
   yaw: number;
