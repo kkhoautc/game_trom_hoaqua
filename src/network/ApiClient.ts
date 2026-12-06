@@ -1,8 +1,11 @@
+import type { RoomRoster } from '../types';
+
 export type PlayerRole = 'thief' | 'guard';
 
 export interface AuthUser {
   id: number;
   username: string;
+  isGuest?: boolean;
   createdAt: string;
 }
 
@@ -71,6 +74,22 @@ export interface HealthResponse {
   service?: string;
   dbReady: boolean;
   timestamp?: string;
+}
+
+export interface RoomSummary {
+  roomCode: string;
+  isPrivate: boolean;
+  playerCount: number;
+  maxPlayers: number;
+  mapSeed: number;
+  roster: RoomRoster;
+}
+
+export interface RoomsListResponse {
+  ok: boolean;
+  totalOnlinePlayers: number;
+  maxPlayersPerRoom: number;
+  rooms: RoomSummary[];
 }
 
 const JWT_STORAGE_KEY = 'dao_chich_online_jwt_v1';
@@ -166,6 +185,31 @@ export class ApiClient {
     }
   }
 
+  public async guestQuickPlay(nickname?: string): Promise<AuthResponse> {
+    const data = await this.request<AuthResponse>('/api/auth/guest', {
+      method: 'POST',
+      body: JSON.stringify({ nickname }),
+    });
+    this.setToken(data.token);
+    return data;
+  }
+
+  public async upgradeGuestAccount(
+    username: string,
+    password: string
+  ): Promise<AuthResponse> {
+    const data = await this.request<AuthResponse>(
+      '/api/auth/upgrade-guest',
+      {
+        method: 'POST',
+        body: JSON.stringify({ username, password }),
+      },
+      true
+    );
+    this.setToken(data.token);
+    return data;
+  }
+
   public async register(username: string, password: string): Promise<AuthResponse> {
     const data = await this.request<AuthResponse>('/api/auth/register', {
       method: 'POST',
@@ -186,5 +230,39 @@ export class ApiClient {
 
   public async getMe(): Promise<MeResponse> {
     return this.request<MeResponse>('/api/auth/me', { method: 'GET' }, true);
+  }
+
+  public async listRooms(): Promise<RoomsListResponse> {
+    try {
+      return await this.request<RoomsListResponse>('/api/rooms', { method: 'GET' });
+    } catch {
+      return { ok: false, totalOnlinePlayers: 0, maxPlayersPerRoom: 15, rooms: [] };
+    }
+  }
+
+  public async getRoomInfo(
+    roomCode: string
+  ): Promise<{ ok: boolean; room?: RoomSummary; error?: string }> {
+    try {
+      return await this.request<{ ok: boolean; room: RoomSummary }>(
+        `/api/rooms/${encodeURIComponent(roomCode.trim().toUpperCase())}`,
+        { method: 'GET' }
+      );
+    } catch (err) {
+      return {
+        ok: false,
+        error: err instanceof Error ? err.message : 'Không tìm thấy phòng.',
+      };
+    }
+  }
+
+  public async createPrivateRoom(): Promise<{
+    ok: boolean;
+    room: RoomSummary;
+    sharePath: string;
+  }> {
+    return this.request<{ ok: boolean; room: RoomSummary; sharePath: string }>('/api/rooms', {
+      method: 'POST',
+    });
   }
 }

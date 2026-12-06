@@ -2,8 +2,10 @@ import type {
   ApiClient,
   AuthUser,
   PlayerRole,
+  RoomSummary,
   UserProfiles,
 } from '../network/ApiClient';
+import type { RoomJoinOptions } from '../network/SocketClient';
 import {
   CHARACTER_CATALOG,
   getSavedCharacterFileName,
@@ -22,15 +24,26 @@ export interface OnlineSessionSelection {
   role: PlayerRole;
   profiles: UserProfiles;
   characterModel: string;
+  roomOptions?: RoomJoinOptions;
+}
+
+export interface GuestUpgradeSuccess {
+  token: string;
+  user: AuthUser;
+  profiles: UserProfiles;
+  inActiveMatch: boolean;
 }
 
 export interface AuthOverlayCallbacks {
   onSelectOnlineRole: (session: OnlineSessionSelection) => void;
   onPlayOffline: (characterModel: string) => void;
+  onGuestUpgraded?: (data: GuestUpgradeSuccess) => void;
+  onCloseUpgradeInMatch?: () => void;
 }
 
-type OverlayView = 'auth' | 'role_select' | 'offline_character';
+type OverlayView = 'auth' | 'role_select' | 'offline_character' | 'upgrade_guest';
 type AuthTab = 'login' | 'register';
+type RoomSelectMode = 'public' | 'private_create' | 'join_code';
 
 export class AuthOverlay {
   private readonly overlay: HTMLDivElement;
@@ -39,7 +52,9 @@ export class AuthOverlay {
   private tab: AuthTab = 'login';
 
   private loading = false;
+  private guestLoading = false;
   private restoringSession = false;
+  private upgradeInActiveMatch = false;
   private errorMessage = '';
   private infoMessage = '';
   private serverOnline: boolean | null = null;
@@ -47,6 +62,17 @@ export class AuthOverlay {
 
   private user: AuthUser | null = null;
   private profiles: UserProfiles | null = null;
+  private guestNickname = '';
+
+  // Multi-Room & ?room=ABCD invite link state
+  private roomMode: RoomSelectMode = 'public';
+  private selectedPublicRoomCode = ''; // '' = auto-match best public room
+  private roomCodeInput = '';
+  private invitedRoomCode = '';
+  private invitedRoomInfo: RoomSummary | null = null;
+  private publicRooms: RoomSummary[] = [];
+  private totalOnlinePlayers = 0;
+  private loadingRooms = false;
 
   // Character selector + 3D preview turntable state
   private selectedCharacterFile: string = getSavedCharacterFileName();
@@ -63,8 +89,23 @@ export class AuthOverlay {
     this.overlay = document.createElement('div');
     this.overlay.id = 'auth-overlay';
     this.overlay.className =
-      'pointer-events-auto fixed inset-0 z-50 flex items-center justify-center bg-[#020408]/92 p-3 sm:p-4 overflow-y-auto';
+      'pointer-events-auto touch-scroll-y fixed inset-0 z-50 flex items-center justify-center bg-[#020408]/92 p-2.5 sm:p-4 overflow-y-auto';
     parent.appendChild(this.overlay);
+
+    // Detect ?room=ABCD invite query param immediately!
+    const urlRoom = new URLSearchParams(window.location.search).get('room');
+    if (urlRoom) {
+      const cleaned = urlRoom
+        .trim()
+        .toUpperCase()
+        .replace(/[^A-Z0-9-]/g, '')
+        .slice(0, 12);
+      if (cleaned) {
+        this.invitedRoomCode = cleaned;
+        this.roomCodeInput = cleaned;
+        this.roomMode = 'join_code';
+      }
+    }
 
     this.render();
     void this.bootstrapSession();
@@ -106,6 +147,19 @@ export class AuthOverlay {
     if (infoNotice) this.infoMessage = infoNotice;
     this.overlay.classList.remove('hidden');
     this.render();
+    if (this.view === 'role_select') {
+      void this.refreshPublicRooms();
+    }
+  }
+
+  public showUpgradeGuest(inActiveMatch = false): void {
+    this.upgradeInActiveMatch = inActiveMatch;
+    this.isVisible = true;
+    this.view = 'upgrade_guest';
+    this.errorMessage = '';
+    this.infoMessage = '';
+    this.overlay.classList.remove('hidden');
+    this.render();
   }
 
   public async refreshAndShowRoleSelect(notice?: string): Promise<void> {
@@ -126,6 +180,22 @@ export class AuthOverlay {
       this.view = 'auth';
     }
     this.render();
+    if (this.view === 'role_select') {
+      void this.refreshPublicRooms();
+    }
+  }
+
+  private async refreshPublicRooms(): Promise<void> {
+    this.loadingRooms = true;
+    const list = await this.api.listRooms();
+    this.loadingRooms = false;
+    if (list.ok) {
+      this.publicRooms = list.rooms;
+      this.totalOnlinePlayers = list.totalOnlinePlayers;
+    }
+    if (this.isVisible && this.view === 'role_select') {
+      this.updateRoomListSectionOnly();
+    }
   }
 
   private async bootstrapSession(): Promise<void> {
@@ -133,8 +203,32 @@ export class AuthOverlay {
     this.serverOnline = health.ok;
     this.dbReady = health.dbReady;
 
+    if (health.ok) {
+      const roomsPromise = this.api.listRooms().then((list) => {
+        if (list.ok) {
+          this.publicRooms = list.rooms;
+          this.totalOnlinePlayers = list.totalOnlinePlayers;
+        }
+      });
+
+      const invitePromise = this.invitedRoomCode
+        ? this.api.getRoomInfo(this.invitedRoomCode).then((res) => {
+            if (res.ok && res.room) {
+              this.invitedRoomInfo = res.room;
+            } else {
+              this.infoMessage = `Phòng được mời "${this.invitedRoomCode}" chưa tồn tại hoặc đã đóng — bạn có thể chọn phòng khác.`;
+              this.invitedRoomCode = '';
+              this.roomCodeInput = '';
+              this.roomMode = 'public';
+            }
+          })
+        : Promise.resolve();
+
+      await Promise.all([roomsPromise, invitePromise]);
+    }
+
     const existingToken = this.api.getToken();
-    if (existingToken && health.ok && health.dbReady) {
+    if (existingToken && health.ok) {
       this.restoringSession = true;
       this.render();
       try {
@@ -142,7 +236,6 @@ export class AuthOverlay {
         this.user = me.user;
         this.profiles = me.profiles;
         this.view = 'role_select';
-        this.infoMessage = '';
       } catch {
         this.api.clearToken();
         this.user = null;
@@ -184,12 +277,24 @@ export class AuthOverlay {
       return `<span class="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-white/10 border border-white/15 text-[11px] text-white/70">⏳ Đang kiểm tra máy chủ...</span>`;
     }
     if (this.serverOnline && this.dbReady) {
-      return `<span class="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-emerald-500/15 border border-emerald-400/40 text-[11px] font-semibold text-emerald-300"><span class="w-2 h-2 rounded-full bg-emerald-400"></span>Online Server & Neon DB sẵn sàng</span>`;
+      return `<span class="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-emerald-500/15 border border-emerald-400/40 text-[11px] font-semibold text-emerald-300"><span class="w-2 h-2 rounded-full bg-emerald-400"></span>Online sẵn sàng • ${this.totalOnlinePlayers} đang chơi</span>`;
     }
     if (this.serverOnline && !this.dbReady) {
-      return `<span class="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-amber-500/15 border border-amber-400/40 text-[11px] font-semibold text-amber-200"><span class="w-2 h-2 rounded-full bg-amber-400"></span>Server bật • Chưa kết nối Neon DB</span>`;
+      return `<span class="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-amber-500/15 border border-amber-400/40 text-[11px] font-semibold text-amber-200"><span class="w-2 h-2 rounded-full bg-amber-400"></span>Online (Chế độ Khách sẵn sàng)</span>`;
     }
     return `<span class="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-rose-500/15 border border-rose-400/40 text-[11px] font-semibold text-rose-200"><span class="w-2 h-2 rounded-full bg-rose-400"></span>Máy chủ Online đang tắt (Có thể chơi Offline)</span>`;
+  }
+
+  private renderInviteBanner(): string {
+    if (!this.invitedRoomCode) return '';
+    const countLabel = this.invitedRoomInfo
+      ? `(${this.invitedRoomInfo.playerCount}/${this.invitedRoomInfo.maxPlayers} người chơi)`
+      : '';
+    return `
+      <div class="mt-3 rounded-2xl bg-gradient-to-r from-emerald-500/20 via-teal-500/15 to-sky-500/20 border border-emerald-400/55 px-3.5 py-2.5 text-xs font-bold text-emerald-100 flex items-center justify-between gap-2">
+        <span>🎉 Bạn được mời vào Phòng <strong class="font-mono text-amber-200">${this.escapeHtml(this.invitedRoomCode)}</strong> ${countLabel}</span>
+      </div>
+    `;
   }
 
   private renderCharacterPickerSection(compact = false): string {
@@ -248,8 +353,8 @@ export class AuthOverlay {
         : `<div class="col-span-full py-6 text-center text-xs text-white/45">Không tìm thấy nhân vật phù hợp.</div>`;
 
     return `
-      <div class="rounded-2xl bg-black/40 border border-white/12 p-3.5 sm:p-4">
-        <div class="flex flex-wrap items-center justify-between gap-2 mb-3">
+      <div class="rounded-2xl bg-black/40 border border-white/12 p-3 sm:p-4">
+        <div class="flex flex-wrap items-center justify-between gap-2 mb-2.5">
           <div>
             <div class="text-xs font-extrabold uppercase tracking-wider text-amber-200">
               🎭 CHỌN NHÂN VẬT 3D (${CHARACTER_CATALOG.length} MODEL .GLTF)
@@ -264,14 +369,14 @@ export class AuthOverlay {
             id="char-search-input"
             value="${this.escapeHtml(this.searchQuery)}"
             placeholder="🔍 Tìm tên nhân vật..."
-            class="w-44 sm:w-52 rounded-xl bg-black/55 border border-white/15 focus:border-amber-400 focus:outline-none px-3 py-1.5 text-xs text-white placeholder-white/35"
+            class="w-40 sm:w-52 rounded-xl bg-black/55 border border-white/15 focus:border-amber-400 focus:outline-none px-3 py-1.5 text-xs text-white placeholder-white/35"
           />
         </div>
 
-        <div class="grid grid-cols-1 md:grid-cols-12 gap-3.5 items-stretch">
+        <div class="grid grid-cols-1 md:grid-cols-12 gap-3 items-stretch">
           <!-- Left: Live 3D Rotating Preview Canvas -->
-          <div class="md:col-span-4 rounded-2xl bg-gradient-to-b from-[#17223a] to-[#0a0f1c] border border-amber-400/25 p-2.5 flex flex-col justify-between">
-            <div class="relative w-full ${compact ? 'h-[210px]' : 'h-[250px]'} rounded-xl overflow-hidden bg-black/30">
+          <div class="md:col-span-4 rounded-2xl bg-gradient-to-b from-[#17223a] to-[#0a0f1c] border border-amber-400/25 p-2 flex flex-col justify-between">
+            <div class="relative w-full ${compact ? 'h-[175px] sm:h-[205px]' : 'h-[220px] sm:h-[245px]'} rounded-xl overflow-hidden bg-black/30">
               <div id="char-preview-host" class="w-full h-full"></div>
               <div
                 id="char-preview-loading"
@@ -280,7 +385,7 @@ export class AuthOverlay {
                 ⏳ Đang tải 3D...
               </div>
               <span class="pointer-events-none absolute bottom-1.5 left-1/2 -translate-x-1/2 text-[9px] text-white/55 bg-black/50 px-2 py-0.5 rounded-full whitespace-nowrap">
-                Kéo chuột để xoay 360°
+                Kéo để xoay 360°
               </span>
             </div>
 
@@ -316,14 +421,14 @@ export class AuthOverlay {
             </div>
           </div>
 
-          <!-- Right: Filter Pills + Scrollable Grid of all 52 GLTF Models -->
+          <!-- Right: Filter Pills + Scrollable Grid of GLTF Models -->
           <div class="md:col-span-8 flex flex-col">
             <div class="flex flex-wrap gap-1.5 mb-2">
               ${catButtonsHtml}
             </div>
             <div
               id="char-grid-list"
-              class="grid grid-cols-2 sm:grid-cols-3 gap-1.5 overflow-y-auto pr-1 ${compact ? 'max-h-[210px]' : 'max-h-[250px]'}"
+              class="touch-scroll-y grid grid-cols-2 sm:grid-cols-3 gap-1.5 overflow-y-auto pr-1 ${compact ? 'max-h-[175px] sm:max-h-[205px]' : 'max-h-[220px] sm:max-h-[245px]'}"
             >
               ${cardsHtml}
             </div>
@@ -333,39 +438,217 @@ export class AuthOverlay {
     `;
   }
 
-  private renderAuthView(): string {
-    const isReg = this.tab === 'register';
-    const disabledAttr = this.loading || this.restoringSession ? 'disabled' : '';
-    const curChar = resolveCatalogEntry(this.selectedCharacterFile) ?? CHARACTER_CATALOG[0];
+  private renderRoomPickerHtml(): string {
+    const publicRoomsHtml =
+      this.publicRooms.length > 0
+        ? this.publicRooms
+            .map((r) => {
+              const selected = this.selectedPublicRoomCode === r.roomCode;
+              const isFull = r.playerCount >= r.maxPlayers;
+              return `
+                <button
+                  type="button"
+                  data-pick-public-room="${this.escapeHtml(r.roomCode)}"
+                  ${isFull ? 'disabled' : ''}
+                  class="px-2.5 py-1.5 rounded-xl border text-[11px] font-bold transition cursor-pointer flex items-center gap-1.5 ${
+                    selected
+                      ? 'bg-emerald-400/25 border-emerald-300 text-emerald-100'
+                      : isFull
+                        ? 'bg-white/5 border-white/10 text-white/35 cursor-not-allowed'
+                        : 'bg-white/6 hover:bg-white/14 border-white/12 text-white/80'
+                  }"
+                >
+                  <span class="font-mono">${this.escapeHtml(r.roomCode)}</span>
+                  <span class="px-1.5 py-0.2 rounded-md bg-black/45 text-[10px] ${
+                    isFull ? 'text-rose-300' : 'text-amber-200'
+                  }">${r.playerCount}/${r.maxPlayers}</span>
+                </button>
+              `;
+            })
+            .join('')
+        : `<span class="text-[11px] text-white/45">${this.loadingRooms ? 'Đang tải phòng...' : 'Phòng PUB-1 sẵn sàng'}</span>`;
 
     return `
-      <div class="w-full max-w-md rounded-3xl bg-[#0e1220] border border-amber-400/25 shadow-[0_24px_90px_rgba(0,0,0,0.9)] p-6 sm:p-7 text-white">
+      <div class="rounded-2xl bg-black/40 border border-white/12 p-3">
+        <div class="flex flex-wrap items-center justify-between gap-2 mb-2.5">
+          <div class="text-[11px] font-extrabold uppercase tracking-wider text-sky-200">
+            🏠 CHỌN PHÒNG CHƠI (TỐI ĐA 15 NGƯỜI/PHÒNG • TỰ ĐỘNG BÙ BOT 10V5)
+          </div>
+          <div class="flex items-center gap-1.5">
+            <button
+              type="button"
+              data-room-mode="public"
+              class="px-2.5 py-1 rounded-lg text-[10px] font-extrabold cursor-pointer transition ${
+                this.roomMode === 'public'
+                  ? 'bg-emerald-400 text-[#0c0e18]'
+                  : 'bg-white/8 hover:bg-white/15 text-white/75'
+              }"
+            >🌐 Công Khai</button>
+            <button
+              type="button"
+              data-room-mode="private_create"
+              class="px-2.5 py-1 rounded-lg text-[10px] font-extrabold cursor-pointer transition ${
+                this.roomMode === 'private_create'
+                  ? 'bg-sky-400 text-[#0c0e18]'
+                  : 'bg-white/8 hover:bg-white/15 text-white/75'
+              }"
+            >🔒 Tạo Phòng Riêng</button>
+            <button
+              type="button"
+              data-room-mode="join_code"
+              class="px-2.5 py-1 rounded-lg text-[10px] font-extrabold cursor-pointer transition ${
+                this.roomMode === 'join_code'
+                  ? 'bg-amber-400 text-[#0c0e18]'
+                  : 'bg-white/8 hover:bg-white/15 text-white/75'
+              }"
+            >🔑 Nhập Mã Phòng</button>
+          </div>
+        </div>
+
+        <div id="room-mode-body">
+          ${
+            this.roomMode === 'public'
+              ? `
+                <div class="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    data-pick-public-room=""
+                    class="px-2.5 py-1.5 rounded-xl border text-[11px] font-extrabold transition cursor-pointer ${
+                      this.selectedPublicRoomCode === ''
+                        ? 'bg-emerald-400/25 border-emerald-300 text-emerald-100'
+                        : 'bg-white/6 hover:bg-white/14 border-white/12 text-white/75'
+                    }"
+                  >⚡ Tự động ghép nhanh</button>
+                  <div id="public-rooms-chips" class="flex flex-wrap items-center gap-1.5">
+                    ${publicRoomsHtml}
+                  </div>
+                  <button
+                    type="button"
+                    id="btn-refresh-rooms"
+                    class="ml-auto px-2 py-1 rounded-lg bg-white/8 hover:bg-white/16 border border-white/12 text-[10px] font-bold text-white/75 cursor-pointer transition"
+                    title="Làm mới danh sách phòng"
+                  >↻ Làm mới</button>
+                </div>
+              `
+              : this.roomMode === 'private_create'
+                ? `
+                  <div class="rounded-xl bg-sky-500/12 border border-sky-400/35 px-3 py-2 text-[11px] text-sky-100 flex items-center justify-between gap-2">
+                    <span>🔒 Khi bấm <strong>Vào Game</strong> bên dưới, hệ thống sẽ tạo <strong>Phòng Riêng mới (mã 5 ký tự)</strong> và hiện nút <strong>📋 Mời bạn (Copy Link)</strong> ngay trên màn hình chơi!</span>
+                  </div>
+                `
+                : `
+                  <div class="flex flex-wrap items-center gap-2">
+                    <input
+                      type="text"
+                      id="room-code-input"
+                      value="${this.escapeHtml(this.roomCodeInput)}"
+                      maxlength="12"
+                      placeholder="Nhập mã phòng (vd: XK7PM hoặc PUB-1)"
+                      class="flex-1 min-w-[200px] uppercase font-mono rounded-xl bg-black/55 border border-amber-400/45 focus:border-amber-300 focus:outline-none px-3 py-1.5 text-xs text-amber-100 placeholder-white/35 tracking-wider"
+                    />
+                    <span class="text-[11px] text-white/55">Nhập mã từ bạn bè rồi bấm chọn Phe bên dưới.</span>
+                  </div>
+                `
+          }
+        </div>
+      </div>
+    `;
+  }
+
+  private renderAuthView(): string {
+    const isReg = this.tab === 'register';
+    const disabledAttr = this.loading || this.guestLoading || this.restoringSession ? 'disabled' : '';
+    const curChar = resolveCatalogEntry(this.selectedCharacterFile) ?? CHARACTER_CATALOG[0];
+
+    const quickPlayLabel = this.invitedRoomCode
+      ? `⚡ VÀO NGAY PHÒNG ${this.escapeHtml(this.invitedRoomCode)} (KHÁCH • 3 GIÂY)`
+      : '⚡ CHƠI ONLINE NGAY (KHÁCH • 3 GIÂY)';
+
+    return `
+      <div class="w-full max-w-md max-h-[95vh] overflow-y-auto touch-scroll-y rounded-3xl bg-[#0e1220] border border-amber-400/25 shadow-[0_24px_90px_rgba(0,0,0,0.9)] p-5 sm:p-6 text-white">
         <div class="text-center">
-          <div class="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-amber-400/15 border border-amber-300/35 text-amber-200 text-[11px] font-bold tracking-wider uppercase mb-2.5">
-            🌙 Trộm Đêm 3D • 52 Nhân Vật GLTF
+          <div class="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-amber-400/15 border border-amber-300/35 text-amber-200 text-[11px] font-bold tracking-wider uppercase mb-2">
+            🌙 Trộm Đêm 3D • 10 Bảo Vệ vs 5 Trộm
           </div>
           <h1 class="text-2xl sm:text-3xl font-black tracking-tight text-white">
             ĐẠO CHÍCH NÔNG SẢN
           </h1>
-          <div class="mt-2.5">${this.renderServerBadge()}</div>
+          <div class="mt-2">${this.renderServerBadge()}</div>
         </div>
+
+        ${this.renderInviteBanner()}
 
         ${
           this.restoringSession
-            ? `<div class="mt-5 rounded-2xl bg-sky-500/10 border border-sky-400/30 px-4 py-3 text-center text-xs text-sky-200 font-semibold">
-                 Đang khôi phục phiên đăng nhập của bạn...
+            ? `<div class="mt-4 rounded-2xl bg-sky-500/10 border border-sky-400/30 px-4 py-2.5 text-center text-xs text-sky-200 font-semibold">
+                 Đang khôi phục phiên chơi của bạn...
                </div>`
             : ''
         }
 
+        ${
+          this.errorMessage
+            ? `<div class="mt-3 rounded-xl bg-rose-950/90 border border-rose-400/55 px-3.5 py-2 text-xs font-semibold text-rose-200">
+                 ⚠️ ${this.escapeHtml(this.errorMessage)}
+               </div>`
+            : ''
+        }
+        ${
+          this.infoMessage
+            ? `<div class="mt-3 rounded-xl bg-emerald-950/85 border border-emerald-400/45 px-3.5 py-2 text-xs font-semibold text-emerald-200">
+                 ✓ ${this.escapeHtml(this.infoMessage)}
+               </div>`
+            : ''
+        }
+
+        <!-- HERO QUICK-PLAY GUEST CARD (Zero-friction entry in 3 seconds!) -->
+        <div class="mt-4 rounded-2xl bg-gradient-to-br from-emerald-500/15 via-amber-500/10 to-sky-500/12 border-2 border-emerald-400/45 p-3.5 space-y-2.5">
+          <div class="flex items-center justify-between gap-2">
+            <span class="text-[11px] font-black uppercase tracking-wider text-emerald-200">🚀 Vào chơi ngay — Không cần đăng ký</span>
+            <span class="text-[10px] text-white/55">Lưu TK sau được</span>
+          </div>
+          <input
+            id="guest-nickname-input"
+            type="text"
+            maxlength="18"
+            value="${this.escapeHtml(this.guestNickname)}"
+            placeholder="Tên hiển thị tùy chọn (để trống tự tạo)"
+            ${disabledAttr}
+            class="w-full rounded-xl bg-black/50 border border-white/15 focus:border-emerald-400 focus:outline-none px-3 py-2 text-xs text-white placeholder-white/35"
+          />
+          <button
+            type="button"
+            id="btn-guest-instant"
+            ${disabledAttr}
+            class="w-full py-3 rounded-xl bg-gradient-to-r from-emerald-400 via-teal-300 to-amber-300 hover:brightness-110 text-[#0a0f18] font-black text-xs sm:text-sm tracking-wider uppercase shadow-[0_0_24px_rgba(52,211,153,0.35)] cursor-pointer transition ${this.guestLoading ? 'opacity-65 cursor-wait' : ''}"
+          >
+            ${this.guestLoading ? '⏳ ĐANG VÀO PHÒNG...' : quickPlayLabel}
+          </button>
+          <button
+            type="button"
+            id="btn-guest-lobby"
+            ${disabledAttr}
+            class="w-full py-2 rounded-xl bg-white/10 hover:bg-white/16 border border-white/15 text-[11px] font-bold text-amber-100 cursor-pointer transition"
+          >
+            🎭 Chơi Khách — Chọn Phe, Tạo Phòng Riêng & 52 Skin 3D
+          </button>
+        </div>
+
+        <!-- Divider -->
+        <div class="mt-4 flex items-center gap-2.5 text-[10px] font-bold uppercase tracking-widest text-white/35">
+          <span class="flex-1 h-px bg-white/10"></span>
+          <span>Hoặc dùng tài khoản lưu lâu dài</span>
+          <span class="flex-1 h-px bg-white/10"></span>
+        </div>
+
         <!-- Login / Register Tabs -->
-        <div class="mt-5 grid grid-cols-2 gap-1.5 p-1 rounded-2xl bg-black/45 border border-white/10">
+        <div class="mt-3 grid grid-cols-2 gap-1.5 p-1 rounded-2xl bg-black/45 border border-white/10">
           <button
             type="button"
             id="auth-tab-login"
-            class="py-2 rounded-xl text-xs font-extrabold tracking-wide transition cursor-pointer ${
+            class="py-1.5 rounded-xl text-xs font-extrabold tracking-wide transition cursor-pointer ${
               !isReg
-                ? 'bg-amber-400 text-[#0c0e18] shadow-[0_0_18px_rgba(251,191,36,0.35)]'
+                ? 'bg-amber-400 text-[#0c0e18] shadow-[0_0_14px_rgba(251,191,36,0.3)]'
                 : 'text-white/70 hover:text-white'
             }"
           >
@@ -374,9 +657,9 @@ export class AuthOverlay {
           <button
             type="button"
             id="auth-tab-register"
-            class="py-2 rounded-xl text-xs font-extrabold tracking-wide transition cursor-pointer ${
+            class="py-1.5 rounded-xl text-xs font-extrabold tracking-wide transition cursor-pointer ${
               isReg
-                ? 'bg-emerald-400 text-[#0c0e18] shadow-[0_0_18px_rgba(52,211,153,0.35)]'
+                ? 'bg-emerald-400 text-[#0c0e18] shadow-[0_0_14px_rgba(52,211,153,0.3)]'
                 : 'text-white/70 hover:text-white'
             }"
           >
@@ -384,78 +667,48 @@ export class AuthOverlay {
           </button>
         </div>
 
-        ${
-          this.errorMessage
-            ? `<div class="mt-3.5 rounded-xl bg-rose-950/90 border border-rose-400/55 px-3.5 py-2.5 text-xs font-semibold text-rose-200">
-                 ⚠️ ${this.escapeHtml(this.errorMessage)}
-               </div>`
-            : ''
-        }
-        ${
-          this.infoMessage
-            ? `<div class="mt-3.5 rounded-xl bg-emerald-950/85 border border-emerald-400/45 px-3.5 py-2.5 text-xs font-semibold text-emerald-200">
-                 ✓ ${this.escapeHtml(this.infoMessage)}
-               </div>`
-            : ''
-        }
+        <form id="auth-form" class="mt-3 space-y-2.5">
+          <input
+            id="auth-username"
+            name="username"
+            type="text"
+            autocomplete="username"
+            required
+            minlength="3"
+            maxlength="24"
+            placeholder="Tên đăng nhập (vd: daochich_99)"
+            ${disabledAttr}
+            class="w-full rounded-xl bg-black/50 border border-white/15 focus:border-amber-400 focus:outline-none px-3.5 py-2 text-xs sm:text-sm text-white placeholder-white/30"
+          />
 
-        <form id="auth-form" class="mt-4 space-y-3.5">
-          <div>
-            <label for="auth-username" class="block text-[11px] font-bold uppercase tracking-wider text-white/65 mb-1">
-              Tên đăng nhập
-            </label>
-            <input
-              id="auth-username"
-              name="username"
-              type="text"
-              autocomplete="username"
-              required
-              minlength="3"
-              maxlength="24"
-              placeholder="vd: daochich_99"
-              ${disabledAttr}
-              class="w-full rounded-xl bg-black/50 border border-white/15 focus:border-amber-400 focus:outline-none px-3.5 py-2.5 text-sm text-white placeholder-white/30"
-            />
-          </div>
-
-          <div>
-            <label for="auth-password" class="block text-[11px] font-bold uppercase tracking-wider text-white/65 mb-1">
-              Mật khẩu
-            </label>
-            <input
-              id="auth-password"
-              name="password"
-              type="password"
-              autocomplete="${isReg ? 'new-password' : 'current-password'}"
-              required
-              minlength="4"
-              maxlength="72"
-              placeholder="Tối thiểu 4 ký tự"
-              ${disabledAttr}
-              class="w-full rounded-xl bg-black/50 border border-white/15 focus:border-amber-400 focus:outline-none px-3.5 py-2.5 text-sm text-white placeholder-white/30"
-            />
-          </div>
+          <input
+            id="auth-password"
+            name="password"
+            type="password"
+            autocomplete="${isReg ? 'new-password' : 'current-password'}"
+            required
+            minlength="4"
+            maxlength="72"
+            placeholder="Mật khẩu (tối thiểu 4 ký tự)"
+            ${disabledAttr}
+            class="w-full rounded-xl bg-black/50 border border-white/15 focus:border-amber-400 focus:outline-none px-3.5 py-2 text-xs sm:text-sm text-white placeholder-white/30"
+          />
 
           ${
             isReg
               ? `
-                <div>
-                  <label for="auth-password-confirm" class="block text-[11px] font-bold uppercase tracking-wider text-white/65 mb-1">
-                    Nhập lại mật khẩu
-                  </label>
-                  <input
-                    id="auth-password-confirm"
-                    name="confirmPassword"
-                    type="password"
-                    autocomplete="new-password"
-                    required
-                    minlength="4"
-                    maxlength="72"
-                    placeholder="Nhập lại mật khẩu"
-                    ${disabledAttr}
-                    class="w-full rounded-xl bg-black/50 border border-white/15 focus:border-emerald-400 focus:outline-none px-3.5 py-2.5 text-sm text-white placeholder-white/30"
-                  />
-                </div>
+                <input
+                  id="auth-password-confirm"
+                  name="confirmPassword"
+                  type="password"
+                  autocomplete="new-password"
+                  required
+                  minlength="4"
+                  maxlength="72"
+                  placeholder="Nhập lại mật khẩu"
+                  ${disabledAttr}
+                  class="w-full rounded-xl bg-black/50 border border-white/15 focus:border-emerald-400 focus:outline-none px-3.5 py-2 text-xs sm:text-sm text-white placeholder-white/30"
+                />
               `
               : ''
           }
@@ -464,48 +717,141 @@ export class AuthOverlay {
             type="submit"
             id="auth-submit-btn"
             ${disabledAttr}
-            class="w-full py-3 rounded-2xl font-black text-sm tracking-wider uppercase transition cursor-pointer ${
+            class="w-full py-2.5 rounded-xl font-black text-xs tracking-wider uppercase transition cursor-pointer ${
               isReg
-                ? 'bg-gradient-to-r from-emerald-400 to-teal-300 text-[#0c0e18] shadow-[0_0_24px_rgba(52,211,153,0.3)] hover:brightness-110'
-                : 'bg-gradient-to-r from-amber-400 via-yellow-300 to-emerald-400 text-[#0c0e18] shadow-[0_0_24px_rgba(251,191,36,0.3)] hover:brightness-110'
+                ? 'bg-emerald-400/25 hover:bg-emerald-400/35 border border-emerald-300/60 text-emerald-100'
+                : 'bg-amber-400/22 hover:bg-amber-400/32 border border-amber-300/60 text-amber-100'
             } ${this.loading ? 'opacity-65 cursor-wait' : ''}"
           >
             ${
               this.loading
                 ? 'ĐANG XỬ LÝ...'
                 : isReg
-                  ? 'TẠO TÀI KHOẢN & CHỌN NHÂN VẬT'
-                  : 'ĐĂNG NHẬP & CHỌN NHÂN VẬT'
+                  ? 'TẠO TÀI KHOẢN & CHỌN PHÒNG'
+                  : 'ĐĂNG NHẬP & CHỌN PHÒNG'
             }
           </button>
         </form>
 
-        <div class="mt-5 pt-4 border-t border-white/10 space-y-2">
+        <div class="mt-4 pt-3 border-t border-white/10">
           <button
             type="button"
             id="auth-offline-btn"
-            class="w-full py-2.5 rounded-xl bg-white/10 hover:bg-white/18 border border-amber-400/30 text-xs font-extrabold text-amber-100 tracking-wide transition cursor-pointer flex items-center justify-center gap-2"
+            class="w-full py-2 rounded-xl bg-white/8 hover:bg-white/15 border border-white/15 text-[11px] font-bold text-white/80 tracking-wide transition cursor-pointer flex items-center justify-center gap-2"
           >
-            <span>🎭</span>
-            <span>Chọn Nhân Vật & Chơi Offline (${this.escapeHtml(curChar.displayName)})</span>
+            <span>🎮</span>
+            <span>Chơi Offline 1 mình (${this.escapeHtml(curChar.displayName)})</span>
           </button>
-          <p class="text-[11px] text-white/45 text-center">
-            Tài khoản Online tự động lưu tiền & nâng cấp lên PostgreSQL và đồng bộ nhân vật 3D với người chơi khác.
-          </p>
         </div>
+      </div>
+    `;
+  }
+
+  private renderUpgradeGuestView(): string {
+    const disabledAttr = this.loading ? 'disabled' : '';
+    const thiefMoney = this.profiles?.thief.money ?? 0;
+    const guardMoney = this.profiles?.guard.money ?? 0;
+
+    return `
+      <div class="w-full max-w-md rounded-3xl bg-[#0e1220] border border-emerald-400/40 shadow-[0_24px_90px_rgba(0,0,0,0.92)] p-6 text-white">
+        <div class="flex items-center justify-between gap-2 pb-3 border-b border-white/10">
+          <div>
+            <span class="px-2.5 py-0.5 rounded-full bg-emerald-500/20 border border-emerald-400/45 text-[10px] font-extrabold uppercase text-emerald-300">
+              💾 Lưu Tiến Trình Vĩnh Viễn
+            </span>
+            <h2 class="text-lg sm:text-xl font-black text-white mt-1">
+              LIÊN KẾT TÀI KHOẢN CHÍNH THỨC
+            </h2>
+          </div>
+          <button
+            type="button"
+            id="btn-upgrade-cancel"
+            class="px-2.5 py-1.5 rounded-xl bg-white/10 hover:bg-white/18 text-xs font-bold text-white/80 cursor-pointer"
+          >
+            ✕
+          </button>
+        </div>
+
+        <p class="mt-3 text-xs text-white/70 leading-relaxed">
+          Toàn bộ tiền & nâng cấp của phiên Khách hiện tại (Trộm <strong class="text-amber-300">$${thiefMoney}</strong> · Bảo Vệ <strong class="text-sky-300">$${guardMoney}</strong>) sẽ được lưu thẳng vào <strong>Neon PostgreSQL</strong> để chơi lại trên mọi thiết bị!
+        </p>
+
+        ${
+          this.errorMessage
+            ? `<div class="mt-3 rounded-xl bg-rose-950/90 border border-rose-400/55 px-3.5 py-2 text-xs font-semibold text-rose-200">
+                 ⚠️ ${this.escapeHtml(this.errorMessage)}
+               </div>`
+            : ''
+        }
+
+        <form id="upgrade-guest-form" class="mt-4 space-y-3">
+          <div>
+            <label for="upgrade-username" class="block text-[11px] font-bold uppercase text-white/65 mb-1">
+              Tên tài khoản mới
+            </label>
+            <input
+              id="upgrade-username"
+              type="text"
+              required
+              minlength="3"
+              maxlength="24"
+              placeholder="vd: daochich_pro"
+              ${disabledAttr}
+              class="w-full rounded-xl bg-black/50 border border-white/15 focus:border-emerald-400 focus:outline-none px-3.5 py-2.5 text-sm text-white placeholder-white/30"
+            />
+          </div>
+          <div>
+            <label for="upgrade-password" class="block text-[11px] font-bold uppercase text-white/65 mb-1">
+              Mật khẩu
+            </label>
+            <input
+              id="upgrade-password"
+              type="password"
+              required
+              minlength="4"
+              maxlength="72"
+              placeholder="Tối thiểu 4 ký tự"
+              ${disabledAttr}
+              class="w-full rounded-xl bg-black/50 border border-white/15 focus:border-emerald-400 focus:outline-none px-3.5 py-2.5 text-sm text-white placeholder-white/30"
+            />
+          </div>
+          <div>
+            <label for="upgrade-password-confirm" class="block text-[11px] font-bold uppercase text-white/65 mb-1">
+              Nhập lại mật khẩu
+            </label>
+            <input
+              id="upgrade-password-confirm"
+              type="password"
+              required
+              minlength="4"
+              maxlength="72"
+              placeholder="Nhập lại mật khẩu"
+              ${disabledAttr}
+              class="w-full rounded-xl bg-black/50 border border-white/15 focus:border-emerald-400 focus:outline-none px-3.5 py-2.5 text-sm text-white placeholder-white/30"
+            />
+          </div>
+
+          <button
+            type="submit"
+            ${disabledAttr}
+            class="w-full py-3 rounded-xl bg-gradient-to-r from-emerald-400 to-teal-300 hover:brightness-110 text-[#0c0e18] font-black text-xs sm:text-sm tracking-wider uppercase shadow-[0_0_22px_rgba(52,211,153,0.3)] cursor-pointer transition"
+          >
+            ${this.loading ? '⏳ ĐANG LƯU...' : '💾 LƯU TÀI KHOẢN & TIẾP TỤC CHƠI'}
+          </button>
+        </form>
       </div>
     `;
   }
 
   private renderOfflineCharacterView(): string {
     return `
-      <div class="w-full max-w-4xl max-h-[94vh] overflow-y-auto rounded-3xl bg-[#0e1220] border border-amber-400/30 shadow-[0_24px_95px_rgba(0,0,0,0.92)] p-5 sm:p-6 text-white">
-        <div class="flex flex-wrap items-center justify-between gap-3 pb-3.5 border-b border-white/10">
+      <div class="w-full max-w-4xl max-h-[94vh] overflow-y-auto touch-scroll-y rounded-3xl bg-[#0e1220] border border-amber-400/30 shadow-[0_24px_95px_rgba(0,0,0,0.92)] p-4 sm:p-6 text-white">
+        <div class="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-white/10">
           <div>
             <span class="px-2.5 py-0.5 rounded-full bg-amber-400/15 border border-amber-300/35 text-[10px] font-extrabold uppercase text-amber-200">
-              🎮 Chế độ Offline • 1 Người Chơi
+              🎮 Chế độ Offline • 10 Bảo vệ / 5 Trộm
             </span>
-            <h2 class="text-xl sm:text-2xl font-black tracking-tight text-white mt-1">
+            <h2 class="text-lg sm:text-2xl font-black tracking-tight text-white mt-1">
               CHỌN NHÂN VẬT TRƯỚC KHI VÀO RUỘNG
             </h2>
           </div>
@@ -514,17 +860,17 @@ export class AuthOverlay {
             id="offline-back-auth-btn"
             class="px-3 py-2 rounded-xl bg-white/8 hover:bg-white/15 border border-white/15 text-xs font-bold text-white/80 cursor-pointer transition"
           >
-            ← Quay lại Đăng nhập
+            ← Quay lại
           </button>
         </div>
 
-        <div class="mt-4">
+        <div class="mt-3.5">
           ${this.renderCharacterPickerSection(false)}
         </div>
 
         <div class="mt-4 flex flex-wrap items-center justify-between gap-3 pt-3 border-t border-white/10">
           <div class="text-xs text-white/65">
-            🐄 Toàn bộ 24 NPC máy (16 Chủ ruộng đèn vàng + 8 Tuần tra đèn xanh) dùng model <strong>Cow.gltf</strong>!
+            🐄 10 Bảo Vệ Bò (Cow.gltf) + 🐺 4 Sói Bảo Vệ (Wolf.gltf) + 🥷 4 Bot Trộm!
           </div>
           <button
             type="button"
@@ -543,6 +889,7 @@ export class AuthOverlay {
     const profiles = this.profiles!;
     const thief = profiles.thief;
     const guard = profiles.guard;
+    const isGuest = Boolean(user.isGuest);
 
     const unlockedToolsCount =
       (thief.upgrades.hasKnife ? 1 : 0) + (thief.upgrades.hasStick ? 1 : 0);
@@ -556,56 +903,87 @@ export class AuthOverlay {
     const guardFlashDeg = 22 + guard.upgrades.flashlightLevel * 2;
 
     return `
-      <div class="w-full max-w-5xl max-h-[95vh] overflow-y-auto rounded-3xl bg-[#0e1220] border border-white/15 shadow-[0_24px_95px_rgba(0,0,0,0.92)] p-5 sm:p-6 text-white">
+      <div class="w-full max-w-5xl max-h-[95vh] overflow-y-auto touch-scroll-y rounded-3xl bg-[#0e1220] border border-white/15 shadow-[0_24px_95px_rgba(0,0,0,0.92)] p-4 sm:p-5 text-white">
         <!-- Top Account Header -->
-        <div class="flex flex-wrap items-center justify-between gap-3 pb-3.5 border-b border-white/10">
+        <div class="flex flex-wrap items-center justify-between gap-2.5 pb-3 border-b border-white/10">
           <div>
-            <div class="flex items-center gap-2">
-              <span class="px-2.5 py-0.5 rounded-full bg-emerald-500/20 border border-emerald-400/40 text-[10px] font-extrabold uppercase text-emerald-300">
-                Đã đăng nhập
+            <div class="flex flex-wrap items-center gap-2">
+              <span class="px-2.5 py-0.5 rounded-full ${
+                isGuest
+                  ? 'bg-amber-500/20 border border-amber-400/45 text-amber-200'
+                  : 'bg-emerald-500/20 border border-emerald-400/40 text-emerald-300'
+              } text-[10px] font-extrabold uppercase">
+                ${isGuest ? '⚡ Chơi Khách' : '✓ Đã đăng nhập'}
               </span>
               <span class="text-sm font-black text-amber-200">👤 ${this.escapeHtml(user.username)}</span>
             </div>
-            <h2 class="text-xl font-black tracking-tight text-white mt-0.5">
-              CHỌN NHÂN VẬT 3D & PHE THAM CHIẾN
+            <h2 class="text-lg sm:text-xl font-black tracking-tight text-white mt-0.5">
+              CHỌN NHÂN VẬT 3D, PHÒNG & PHE THAM CHIẾN
             </h2>
           </div>
 
-          <div class="flex items-center gap-2">
+          <div class="flex flex-wrap items-center gap-1.5">
+            ${
+              isGuest
+                ? `
+                  <button
+                    type="button"
+                    id="role-upgrade-guest-btn"
+                    class="px-3 py-1.5 rounded-xl bg-emerald-500/20 hover:bg-emerald-500/32 border border-emerald-400/50 text-xs font-extrabold text-emerald-200 cursor-pointer transition"
+                  >
+                    💾 Lưu Tài Khoản
+                  </button>
+                `
+                : ''
+            }
             <button
               type="button"
               id="role-offline-btn"
-              class="px-3 py-2 rounded-xl bg-white/8 hover:bg-white/15 border border-white/15 text-xs font-bold text-white/85 cursor-pointer transition"
+              class="px-3 py-1.5 rounded-xl bg-white/8 hover:bg-white/15 border border-white/15 text-xs font-bold text-white/85 cursor-pointer transition"
             >
-              🎮 Chơi Offline
+              🎮 Offline
             </button>
             <button
               type="button"
               id="role-logout-btn"
-              class="px-3 py-2 rounded-xl bg-rose-500/15 hover:bg-rose-500/25 border border-rose-400/35 text-xs font-bold text-rose-200 cursor-pointer transition"
+              class="px-3 py-1.5 rounded-xl bg-rose-500/15 hover:bg-rose-500/25 border border-rose-400/35 text-xs font-bold text-rose-200 cursor-pointer transition"
             >
-              Đăng xuất
+              ${isGuest ? 'Đổi TK' : 'Đăng xuất'}
             </button>
           </div>
         </div>
 
+        ${this.renderInviteBanner()}
+
+        ${
+          this.errorMessage
+            ? `<div class="mt-2.5 rounded-xl bg-rose-950/90 border border-rose-400/55 px-3.5 py-2 text-xs font-semibold text-rose-200">
+                 ⚠️ ${this.escapeHtml(this.errorMessage)}
+               </div>`
+            : ''
+        }
         ${
           this.infoMessage
-            ? `<div class="mt-3 rounded-xl bg-amber-950/80 border border-amber-400/45 px-3.5 py-2 text-xs font-semibold text-amber-200">
+            ? `<div class="mt-2.5 rounded-xl bg-amber-950/80 border border-amber-400/45 px-3.5 py-2 text-xs font-semibold text-amber-200">
                  ℹ️ ${this.escapeHtml(this.infoMessage)}
                </div>`
             : ''
         }
 
+        <!-- Multi-Room Selector Bar -->
+        <div class="mt-3">
+          ${this.renderRoomPickerHtml()}
+        </div>
+
         <!-- Interactive 52-Character Selector + Live 3D Turntable Preview -->
-        <div class="mt-4">
+        <div class="mt-3">
           ${this.renderCharacterPickerSection(true)}
         </div>
 
         <!-- Two Visual Role Cards -->
-        <div class="mt-4 grid grid-cols-1 md:grid-cols-2 gap-3.5">
+        <div class="mt-3 grid grid-cols-1 md:grid-cols-2 gap-3">
           <!-- CARD 1: PHE ĂN TRỘM -->
-          <div class="rounded-2xl bg-gradient-to-b from-amber-500/12 to-black/45 border-2 border-amber-400/40 hover:border-amber-300 p-4 flex flex-col justify-between transition">
+          <div class="rounded-2xl bg-gradient-to-b from-amber-500/12 to-black/45 border-2 border-amber-400/40 hover:border-amber-300 p-3.5 flex flex-col justify-between transition">
             <div>
               <div class="flex items-center justify-between gap-2">
                 <span class="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-amber-400/20 border border-amber-300/40 text-[10px] font-extrabold uppercase text-amber-200">
@@ -613,8 +991,8 @@ export class AuthOverlay {
                 </span>
                 <span class="font-mono font-extrabold text-base text-amber-300">$${thief.money}</span>
               </div>
-              <h3 class="text-lg font-black text-amber-100 mt-2">PHE ĂN TRỘM</h3>
-              <div class="mt-2.5 rounded-xl bg-black/45 border border-white/10 p-2.5 flex flex-wrap items-center justify-between gap-2 text-[11px]">
+              <h3 class="text-base sm:text-lg font-black text-amber-100 mt-1.5">PHE ĂN TRỘM</h3>
+              <div class="mt-2 rounded-xl bg-black/45 border border-white/10 p-2 flex flex-wrap items-center justify-between gap-2 text-[11px]">
                 <span class="text-emerald-300 font-bold">Dụng cụ: ${unlockedToolsCount}/2 (${thief.upgrades.hasKnife ? 'Dao ✓' : 'Dao 🔒'} · ${thief.upgrades.hasStick ? 'Gậy ✓' : 'Gậy 🔒'})</span>
                 <span class="font-mono text-amber-200">Lv.${thiefUpgradeSum} · Balo ${12 + thief.upgrades.backpackLevel * 8}</span>
               </div>
@@ -622,14 +1000,14 @@ export class AuthOverlay {
             <button
               type="button"
               id="btn-choose-thief"
-              class="mt-3.5 w-full py-2.5 rounded-xl bg-gradient-to-r from-amber-400 via-yellow-300 to-emerald-400 hover:brightness-110 text-[#0c0e18] font-black text-xs sm:text-sm tracking-wider uppercase shadow-[0_0_20px_rgba(251,191,36,0.28)] cursor-pointer transition"
+              class="mt-3 w-full py-2.5 rounded-xl bg-gradient-to-r from-amber-400 via-yellow-300 to-emerald-400 hover:brightness-110 text-[#0c0e18] font-black text-xs sm:text-sm tracking-wider uppercase shadow-[0_0_20px_rgba(251,191,36,0.28)] cursor-pointer transition"
             >
               VÀO GAME — PHE ĂN TRỘM
             </button>
           </div>
 
           <!-- CARD 2: PHE BẢO VỆ -->
-          <div class="rounded-2xl bg-gradient-to-b from-sky-500/14 to-black/45 border-2 border-sky-400/40 hover:border-sky-300 p-4 flex flex-col justify-between transition">
+          <div class="rounded-2xl bg-gradient-to-b from-sky-500/14 to-black/45 border-2 border-sky-400/40 hover:border-sky-300 p-3.5 flex flex-col justify-between transition">
             <div>
               <div class="flex items-center justify-between gap-2">
                 <span class="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-sky-400/20 border border-sky-300/40 text-[10px] font-extrabold uppercase text-sky-200">
@@ -637,11 +1015,11 @@ export class AuthOverlay {
                 </span>
                 <span class="font-mono font-extrabold text-base text-sky-300">$${guard.money}</span>
               </div>
-              <h3 class="text-lg font-black text-sky-100 mt-2">PHE BẢO VỆ</h3>
-              <div class="mt-2.5 rounded-xl bg-black/45 border border-white/10 p-2.5 flex flex-wrap items-center justify-between gap-2 text-[11px]">
+              <h3 class="text-base sm:text-lg font-black text-sky-100 mt-1.5">PHE BẢO VỆ</h3>
+              <div class="mt-2 rounded-xl bg-black/45 border border-white/10 p-2 flex flex-wrap items-center justify-between gap-2 text-[11px]">
                 <span class="font-mono text-sky-300">🔦 Lv.${guard.upgrades.flashlightLevel} (${guardFlashRange}m·${guardFlashDeg}°)</span>
                 <span class="font-mono ${guard.upgrades.hasDog ? 'text-emerald-300 font-bold' : 'text-white/55'}">
-                  🐕 ${guard.upgrades.hasDog ? `Lv.${guard.upgrades.dogLevel}/5` : 'Chưa mua ($150)'}
+                  🐺 ${guard.upgrades.hasDog ? `Sói Lv.${guard.upgrades.dogLevel}/5` : 'Chưa mua ($150)'}
                 </span>
                 <span class="font-mono text-sky-200">Bắt: ${guard.stats.thievesCaught}</span>
               </div>
@@ -649,7 +1027,7 @@ export class AuthOverlay {
             <button
               type="button"
               id="btn-choose-guard"
-              class="mt-3.5 w-full py-2.5 rounded-xl bg-gradient-to-r from-sky-400 via-cyan-300 to-blue-400 hover:brightness-110 text-[#0c0e18] font-black text-xs sm:text-sm tracking-wider uppercase shadow-[0_0_20px_rgba(56,189,248,0.3)] cursor-pointer transition"
+              class="mt-3 w-full py-2.5 rounded-xl bg-gradient-to-r from-sky-400 via-cyan-300 to-blue-400 hover:brightness-110 text-[#0c0e18] font-black text-xs sm:text-sm tracking-wider uppercase shadow-[0_0_20px_rgba(56,189,248,0.3)] cursor-pointer transition"
             >
               VÀO GAME — PHE BẢO VỆ
             </button>
@@ -662,7 +1040,9 @@ export class AuthOverlay {
   private render(): void {
     this.destroyPreview();
 
-    if (this.view === 'role_select' && this.user && this.profiles) {
+    if (this.view === 'upgrade_guest') {
+      this.overlay.innerHTML = this.renderUpgradeGuestView();
+    } else if (this.view === 'role_select' && this.user && this.profiles) {
       this.overlay.innerHTML = this.renderRoleSelectView();
     } else if (this.view === 'offline_character') {
       this.overlay.innerHTML = this.renderOfflineCharacterView();
@@ -672,6 +1052,57 @@ export class AuthOverlay {
 
     this.bindEvents();
     this.mountPreviewIfPresent();
+  }
+
+  private updateRoomListSectionOnly(): void {
+    const chips = document.getElementById('public-rooms-chips');
+    if (!chips) return;
+    chips.innerHTML =
+      this.publicRooms.length > 0
+        ? this.publicRooms
+            .map((r) => {
+              const selected = this.selectedPublicRoomCode === r.roomCode;
+              const isFull = r.playerCount >= r.maxPlayers;
+              return `
+                <button
+                  type="button"
+                  data-pick-public-room="${this.escapeHtml(r.roomCode)}"
+                  ${isFull ? 'disabled' : ''}
+                  class="px-2.5 py-1.5 rounded-xl border text-[11px] font-bold transition cursor-pointer flex items-center gap-1.5 ${
+                    selected
+                      ? 'bg-emerald-400/25 border-emerald-300 text-emerald-100'
+                      : isFull
+                        ? 'bg-white/5 border-white/10 text-white/35 cursor-not-allowed'
+                        : 'bg-white/6 hover:bg-white/14 border-white/12 text-white/80'
+                  }"
+                >
+                  <span class="font-mono">${this.escapeHtml(r.roomCode)}</span>
+                  <span class="px-1.5 py-0.2 rounded-md bg-black/45 text-[10px] ${
+                    isFull ? 'text-rose-300' : 'text-amber-200'
+                  }">${r.playerCount}/${r.maxPlayers}</span>
+                </button>
+              `;
+            })
+            .join('')
+        : `<span class="text-[11px] text-white/45">Phòng PUB-1 sẵn sàng</span>`;
+    this.bindPublicRoomChips();
+  }
+
+  private bindPublicRoomChips(): void {
+    this.overlay.querySelectorAll<HTMLButtonElement>('[data-pick-public-room]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        this.selectedPublicRoomCode = btn.dataset.pickPublicRoom ?? '';
+        this.overlay.querySelectorAll<HTMLButtonElement>('[data-pick-public-room]').forEach((b) => {
+          const active = (b.dataset.pickPublicRoom ?? '') === this.selectedPublicRoomCode;
+          if (b.disabled) return;
+          b.className = `px-2.5 py-1.5 rounded-xl border text-[11px] font-bold transition cursor-pointer flex items-center gap-1.5 ${
+            active
+              ? 'bg-emerald-400/25 border-emerald-300 text-emerald-100'
+              : 'bg-white/6 hover:bg-white/14 border-white/12 text-white/80'
+          }`;
+        });
+      });
+    });
   }
 
   private mountPreviewIfPresent(): void {
@@ -781,7 +1212,6 @@ export class AuthOverlay {
           nameEl.nextElementSibling.textContent = `(${entry.fileName})`;
         }
 
-        // Highlight active card without tearing down the 3D WebGL canvas!
         this.overlay.querySelectorAll<HTMLButtonElement>('[data-select-char]').forEach((b) => {
           const active = b.dataset.selectChar === this.selectedCharacterFile;
           b.className = `text-left px-2.5 py-2 rounded-xl border transition cursor-pointer truncate ${
@@ -798,6 +1228,18 @@ export class AuthOverlay {
 
   private bindEvents(): void {
     if (this.view === 'auth') {
+      const nickInput = document.getElementById('guest-nickname-input') as HTMLInputElement | null;
+      nickInput?.addEventListener('input', () => {
+        this.guestNickname = nickInput.value;
+      });
+
+      document.getElementById('btn-guest-instant')?.addEventListener('click', () => {
+        void this.handleGuestQuickPlay(true);
+      });
+      document.getElementById('btn-guest-lobby')?.addEventListener('click', () => {
+        void this.handleGuestQuickPlay(false);
+      });
+
       document.getElementById('auth-tab-login')?.addEventListener('click', () => {
         if (this.tab === 'login') return;
         this.tab = 'login';
@@ -824,6 +1266,22 @@ export class AuthOverlay {
         e.preventDefault();
         void this.handleSubmit();
       });
+    } else if (this.view === 'upgrade_guest') {
+      document.getElementById('btn-upgrade-cancel')?.addEventListener('click', () => {
+        if (this.upgradeInActiveMatch) {
+          this.hide();
+          this.callbacks.onCloseUpgradeInMatch?.();
+        } else {
+          this.view = this.user && this.profiles ? 'role_select' : 'auth';
+          this.render();
+        }
+      });
+
+      const form = document.getElementById('upgrade-guest-form') as HTMLFormElement | null;
+      form?.addEventListener('submit', (e) => {
+        e.preventDefault();
+        void this.handleUpgradeGuestSubmit();
+      });
     } else if (this.view === 'offline_character') {
       document.getElementById('offline-back-auth-btn')?.addEventListener('click', () => {
         this.view = this.user && this.profiles ? 'role_select' : 'auth';
@@ -835,6 +1293,33 @@ export class AuthOverlay {
       });
       this.bindCharacterPickerEvents();
     } else {
+      // role_select view
+      this.overlay.querySelectorAll<HTMLButtonElement>('[data-room-mode]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          this.roomMode = btn.dataset.roomMode as RoomSelectMode;
+          this.errorMessage = '';
+          this.render();
+          if (this.roomMode === 'public') {
+            void this.refreshPublicRooms();
+          }
+        });
+      });
+
+      this.bindPublicRoomChips();
+
+      document.getElementById('btn-refresh-rooms')?.addEventListener('click', () => {
+        void this.refreshPublicRooms();
+      });
+
+      const codeInput = document.getElementById('room-code-input') as HTMLInputElement | null;
+      codeInput?.addEventListener('input', () => {
+        this.roomCodeInput = codeInput.value.toUpperCase();
+      });
+
+      document.getElementById('role-upgrade-guest-btn')?.addEventListener('click', () => {
+        this.showUpgradeGuest(false);
+      });
+
       document.getElementById('role-offline-btn')?.addEventListener('click', () => {
         this.hide();
         this.callbacks.onPlayOffline(this.selectedCharacterFile);
@@ -845,7 +1330,7 @@ export class AuthOverlay {
         this.user = null;
         this.profiles = null;
         this.view = 'auth';
-        this.infoMessage = 'Đã đăng xuất tài khoản.';
+        this.infoMessage = 'Đã đăng xuất.';
         this.errorMessage = '';
         this.render();
       });
@@ -862,14 +1347,43 @@ export class AuthOverlay {
     }
   }
 
+  private buildRoomJoinOptions(): { ok: true; opts: RoomJoinOptions } | { ok: false; error: string } {
+    if (this.roomMode === 'private_create') {
+      return { ok: true, opts: { createPrivate: true } };
+    }
+    if (this.roomMode === 'join_code') {
+      const code = this.roomCodeInput
+        .trim()
+        .toUpperCase()
+        .replace(/[^A-Z0-9-]/g, '');
+      if (!code || code.length < 3) {
+        return { ok: false, error: 'Vui lòng nhập mã phòng hợp lệ (vd: XK7PM hoặc PUB-1).' };
+      }
+      return { ok: true, opts: { roomCode: code } };
+    }
+    // Public mode: either chosen room or auto-match (undefined)
+    return {
+      ok: true,
+      opts: this.selectedPublicRoomCode ? { roomCode: this.selectedPublicRoomCode } : {},
+    };
+  }
+
   private selectRole(role: PlayerRole): void {
     const token = this.api.getToken();
     if (!token || !this.user || !this.profiles) {
       this.view = 'auth';
-      this.errorMessage = 'Phiên đăng nhập không còn hợp lệ, vui lòng đăng nhập lại.';
+      this.errorMessage = 'Phiên chơi không còn hợp lệ, vui lòng đăng nhập lại.';
       this.render();
       return;
     }
+
+    const roomCheck = this.buildRoomJoinOptions();
+    if (!roomCheck.ok) {
+      this.errorMessage = roomCheck.error;
+      this.render();
+      return;
+    }
+
     this.hide();
     this.callbacks.onSelectOnlineRole({
       token,
@@ -877,7 +1391,105 @@ export class AuthOverlay {
       role,
       profiles: this.profiles,
       characterModel: this.selectedCharacterFile,
+      roomOptions: roomCheck.opts,
     });
+  }
+
+  private async handleGuestQuickPlay(instantJoin: boolean): Promise<void> {
+    if (this.guestLoading || this.loading) return;
+    this.guestLoading = true;
+    this.errorMessage = '';
+    this.infoMessage = '';
+    this.render();
+
+    try {
+      const res = await this.api.guestQuickPlay(this.guestNickname.trim() || undefined);
+      this.user = res.user;
+      this.profiles = res.profiles;
+      this.serverOnline = true;
+
+      if (instantJoin) {
+        const roomOptions: RoomJoinOptions = this.invitedRoomCode
+          ? { roomCode: this.invitedRoomCode }
+          : {};
+        this.hide();
+        this.callbacks.onSelectOnlineRole({
+          token: res.token,
+          user: res.user,
+          role: 'thief',
+          profiles: res.profiles,
+          characterModel: this.selectedCharacterFile,
+          roomOptions,
+        });
+        return;
+      }
+
+      this.view = 'role_select';
+      void this.refreshPublicRooms();
+    } catch (err) {
+      this.errorMessage =
+        err instanceof Error ? err.message : 'Không kết nối được server để chơi khách.';
+    } finally {
+      this.guestLoading = false;
+      if (this.isVisible) this.render();
+    }
+  }
+
+  private async handleUpgradeGuestSubmit(): Promise<void> {
+    if (this.loading) return;
+
+    const uInput = document.getElementById('upgrade-username') as HTMLInputElement | null;
+    const pInput = document.getElementById('upgrade-password') as HTMLInputElement | null;
+    const cInput = document.getElementById('upgrade-password-confirm') as HTMLInputElement | null;
+
+    const username = uInput?.value.trim() ?? '';
+    const password = pInput?.value ?? '';
+    if (username.length < 3) {
+      this.errorMessage = 'Tên tài khoản cần ít nhất 3 ký tự.';
+      this.render();
+      return;
+    }
+    if (password.length < 4) {
+      this.errorMessage = 'Mật khẩu cần ít nhất 4 ký tự.';
+      this.render();
+      return;
+    }
+    if (cInput && cInput.value !== password) {
+      this.errorMessage = 'Mật khẩu nhập lại không khớp.';
+      this.render();
+      return;
+    }
+
+    this.loading = true;
+    this.errorMessage = '';
+    this.render();
+
+    try {
+      const res = await this.api.upgradeGuestAccount(username, password);
+      this.user = res.user;
+      this.profiles = res.profiles;
+
+      const wasInMatch = this.upgradeInActiveMatch;
+      if (wasInMatch) {
+        this.hide();
+      } else {
+        this.view = 'role_select';
+        this.infoMessage = `Đã lưu tài khoản vĩnh viễn "${res.user.username}" lên Neon DB!`;
+      }
+
+      this.callbacks.onGuestUpgraded?.({
+        token: res.token,
+        user: res.user,
+        profiles: res.profiles,
+        inActiveMatch: wasInMatch,
+      });
+    } catch (err) {
+      this.errorMessage =
+        err instanceof Error ? err.message : 'Lưu tài khoản thất bại.';
+    } finally {
+      this.loading = false;
+      if (this.isVisible) this.render();
+    }
   }
 
   private async handleSubmit(): Promise<void> {
@@ -922,6 +1534,7 @@ export class AuthOverlay {
       this.serverOnline = true;
       this.dbReady = true;
       this.view = 'role_select';
+      void this.refreshPublicRooms();
     } catch (err) {
       this.errorMessage = err instanceof Error ? err.message : 'Đăng nhập thất bại.';
     } finally {

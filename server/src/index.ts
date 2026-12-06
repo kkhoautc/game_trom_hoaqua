@@ -5,7 +5,8 @@ import cors from 'cors';
 import { Server as SocketIOServer } from 'socket.io';
 import { initDatabase, isDatabaseReady } from './db';
 import { authRouter } from './auth';
-import { GameRoom } from './GameRoom';
+import { MAX_PLAYERS_PER_ROOM } from './GameRoom';
+import { RoomManager } from './RoomManager';
 
 const PORT = Number(process.env.PORT) || 3001;
 const allowedOrigins = (process.env.CLIENT_ORIGIN || 'http://localhost:5173,http://localhost:5174')
@@ -18,7 +19,6 @@ const app = express();
 app.use(
   cors({
     origin: (origin, callback) => {
-      // Allow server-to-server, curl/PowerShell tests (no origin), or configured frontend origins
       if (!origin || allowedOrigins.includes(origin) || allowedOrigins.includes('*')) {
         callback(null, true);
         return;
@@ -50,13 +50,55 @@ const io = new SocketIOServer(httpServer, {
   },
 });
 
-const gameRoom = new GameRoom(io);
+const roomManager = new RoomManager(io);
 
+// Backwards-compatible default room endpoint
 app.get('/api/room', (_req, res) => {
+  const summary = roomManager.getDefaultRoom().getSummary();
   res.json({
     ok: true,
-    mapSeed: gameRoom.mapSeed,
-    roster: gameRoom.getRoster(),
+    roomCode: summary.roomCode,
+    mapSeed: summary.mapSeed,
+    roster: summary.roster,
+    playerCount: summary.playerCount,
+    maxPlayers: summary.maxPlayers,
+  });
+});
+
+// Multi-Room public lobby listing
+app.get('/api/rooms', (_req, res) => {
+  res.json({
+    ok: true,
+    totalOnlinePlayers: roomManager.getTotalOnlinePlayers(),
+    maxPlayersPerRoom: MAX_PLAYERS_PER_ROOM,
+    rooms: roomManager.getPublicRoomSummaries(),
+  });
+});
+
+// Validate / inspect a specific room code (used by ?room=ABCD invite links!)
+app.get('/api/rooms/:code', (req, res) => {
+  const room = roomManager.getRoom(req.params.code);
+  if (!room) {
+    res.status(404).json({
+      ok: false,
+      error: `Không tìm thấy phòng "${req.params.code.toUpperCase()}".`,
+    });
+    return;
+  }
+  res.json({
+    ok: true,
+    room: room.getSummary(),
+  });
+});
+
+// Create a brand-new private room and return its code & share path
+app.post('/api/rooms', (_req, res) => {
+  const room = roomManager.createPrivateRoom();
+  const summary = room.getSummary();
+  res.status(201).json({
+    ok: true,
+    room: summary,
+    sharePath: `/?room=${summary.roomCode}`,
   });
 });
 

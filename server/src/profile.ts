@@ -163,6 +163,23 @@ export const DEFAULT_GUARD_STATS: GuardStats = {
   totalEarned: 0,
 };
 
+export function createDefaultUserProfiles(): UserProfiles {
+  return {
+    thief: {
+      role: 'thief',
+      money: 0,
+      upgrades: { ...DEFAULT_THIEF_UPGRADES },
+      stats: { ...DEFAULT_THIEF_STATS },
+    },
+    guard: {
+      role: 'guard',
+      money: 0,
+      upgrades: { ...DEFAULT_GUARD_UPGRADES },
+      stats: { ...DEFAULT_GUARD_STATS },
+    },
+  };
+}
+
 interface ProfileRow {
   user_id: number;
   role: PlayerRole;
@@ -273,6 +290,8 @@ export async function savePlayerProfile(
   upgrades: ThiefUpgrades | GuardUpgrades,
   stats: ThiefStats | GuardStats
 ): Promise<void> {
+  // Guest players use negative in-memory userIds; skip PostgreSQL writes until upgraded!
+  if (userId < 0) return;
   await query(
     `
       INSERT INTO player_profiles (user_id, role, money, upgrades, stats)

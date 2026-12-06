@@ -53,6 +53,7 @@ export interface SerializedRoomPlayer {
   socketId: string;
   userId: number;
   username: string;
+  isGuest?: boolean;
   role: PlayerRole;
   characterModel?: string;
   state: PlayerSyncState;
@@ -111,11 +112,19 @@ export interface RoomBotsSnapshot {
   thiefBots: SerializedThiefBot[];
 }
 
+export interface RoomJoinOptions {
+  roomCode?: string;
+  createPrivate?: boolean;
+}
+
 export interface RoomInitPayload {
   selfSocketId: string;
+  roomCode: string;
+  isPrivate: boolean;
+  maxPlayers: number;
   mapSeed: number;
   role: PlayerRole;
-  user: Pick<AuthUser, 'id' | 'username'>;
+  user: Pick<AuthUser, 'id' | 'username' | 'isGuest'>;
   profile: ThiefProfile | GuardProfile;
   profiles: UserProfiles;
   players: SerializedRoomPlayer[];
@@ -234,6 +243,8 @@ export class SocketClient {
     token: string;
     role: PlayerRole;
     characterModel?: string;
+    roomCode?: string;
+    createPrivate?: boolean;
   } | null = null;
 
   constructor(
@@ -255,13 +266,20 @@ export class SocketClient {
   public connectAndJoin(
     token: string,
     role: PlayerRole,
-    characterModel?: string
+    characterModel?: string,
+    roomOpts?: RoomJoinOptions
   ): void {
-    this.pendingJoin = { token, role, characterModel };
+    this.pendingJoin = {
+      token,
+      role,
+      characterModel,
+      roomCode: roomOpts?.roomCode,
+      createPrivate: roomOpts?.createPrivate,
+    };
 
     if (this.socket) {
       if (this.socket.connected) {
-        this.socket.emit('join_game', { token, role, characterModel });
+        this.socket.emit('join_game', this.pendingJoin);
       } else {
         this.socket.connect();
       }
@@ -523,6 +541,27 @@ export class SocketClient {
             return;
           }
           resolve(res as { ok: boolean; error?: string; newLevel?: number; profile?: GuardProfile });
+        });
+    });
+  }
+
+  public upgradeActiveSession(newToken: string): Promise<{ ok: boolean; error?: string }> {
+    return new Promise((resolve) => {
+      if (this.pendingJoin) {
+        this.pendingJoin.token = newToken;
+      }
+      if (!this.socket?.connected) {
+        resolve({ ok: true });
+        return;
+      }
+      this.socket
+        .timeout(5000)
+        .emit('auth:upgrade', { token: newToken }, (err: Error | null, res: unknown) => {
+          if (err || !res) {
+            resolve({ ok: false, error: 'Không đồng bộ được phiên tài khoản mới.' });
+            return;
+          }
+          resolve(res as { ok: boolean; error?: string });
         });
     });
   }

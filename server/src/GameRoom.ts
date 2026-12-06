@@ -1,5 +1,5 @@
 import type { Server as SocketIOServer, Socket } from 'socket.io';
-import { verifyJwtToken } from './auth';
+import type { JwtPayload } from './auth';
 import {
   BotEngine,
   type HumanActorView,
@@ -7,6 +7,7 @@ import {
   type RoomRoster,
 } from './BotEngine';
 import { isDatabaseReady } from './db';
+import { guestStore } from './GuestStore';
 import {
   applyGuardShopPurchase,
   applyThiefBuyTool,
@@ -61,10 +62,20 @@ export interface SerializedPlayerDog {
   stunRemaining: number;
 }
 
+export interface RoomSummary {
+  roomCode: string;
+  isPrivate: boolean;
+  playerCount: number;
+  maxPlayers: number;
+  mapSeed: number;
+  roster: RoomRoster;
+}
+
 export interface SerializedRoomPlayer {
   socketId: string;
   userId: number;
   username: string;
+  isGuest?: boolean;
   role: PlayerRole;
   characterModel: string;
   state: PlayerSyncState;
@@ -76,6 +87,7 @@ interface RoomPlayer {
   socket: Socket;
   userId: number;
   username: string;
+  isGuest: boolean;
   role: PlayerRole;
   characterModel: string;
   thiefProfile: ThiefProfile;
@@ -115,7 +127,7 @@ interface HarvestedCropEntry {
   timer: NodeJS.Timeout;
 }
 
-const ROOM_NAME = 'main_farm';
+export const MAX_PLAYERS_PER_ROOM = 15;
 const CROP_RESPAWN_MS = 20_000;
 const GUARD_PATROL_SALARY_INTERVAL_SEC = 25;
 const GUARD_PATROL_SALARY_AMOUNT = 10;
@@ -144,7 +156,13 @@ function sanitizeCharacterModel(raw: unknown, role: PlayerRole): string {
 }
 
 export class GameRoom {
+  public readonly roomCode: string;
+  public readonly isPrivate: boolean;
+  public readonly maxPlayers: number = MAX_PLAYERS_PER_ROOM;
+  public readonly socketRoomName: string;
   public readonly mapSeed: number;
+  public lastActiveAt: number = Date.now();
+
   private readonly worldSim: WorldSim;
   private readonly botEngine: BotEngine;
   private readonly players = new Map<string, RoomPlayer>();
@@ -153,7 +171,15 @@ export class GameRoom {
   private readonly syncTimer: NodeJS.Timeout;
   private botBroadcastAccum = 0;
 
-  constructor(private readonly io: SocketIOServer, customSeed?: number) {
+  constructor(
+    private readonly io: SocketIOServer,
+    roomCode = 'PUB-1',
+    isPrivate = false,
+    customSeed?: number
+  ) {
+    this.roomCode = roomCode;
+    this.isPrivate = isPrivate;
+    this.socketRoomName = `room:${roomCode}`;
     this.mapSeed =
       customSeed ?? Math.floor(Math.random() * 1_900_000_000) + 100_000;
     this.worldSim = new WorldSim(this.mapSeed);
@@ -177,7 +203,7 @@ export class GameRoom {
           age: 0,
           maxAge: 1.5,
         });
-        this.io.to(ROOM_NAME).emit('combat:shot', {
+        this.io.to(this.socketRoomName).emit('combat:shot', {
           shooterId: botId,
           shooterName: 'Bảo Vệ Bò AI',
           origin,
@@ -186,7 +212,7 @@ export class GameRoom {
         });
       },
       onBotWolfBark: (x, z, inBush) => {
-        this.io.to(ROOM_NAME).emit('dog:bark', {
+        this.io.to(this.socketRoomName).emit('dog:bark', {
           ownerSocketId: 'bot_wolf',
           ownerName: 'Sói Bảo Vệ',
           x,
@@ -209,20 +235,60 @@ export class GameRoom {
     });
 
     console.log(
-      `[GameRoom] 🗺️  Phòng chung mapSeed=${this.mapSeed} | Roster mặc định: 10 Bảo Vệ (Cow+4 Wolf) / 5 Trộm Bot`
+      `[GameRoom:${this.roomCode}] 🗺️  ${this.isPrivate ? 'Phòng Riêng' : 'Phòng Công Khai'} mapSeed=${this.mapSeed} | Roster mặc định: 10 Bảo Vệ / 5 Trộm`
     );
 
     this.syncTimer = setInterval(() => {
       this.stepTick(TICK_MS / 1000);
     }, TICK_MS);
+  }
 
-    this.io.on('connection', (socket) => {
-      this.handleConnection(socket);
-    });
+  public getPlayerCount(): number {
+    return this.players.size;
+  }
+
+  public isFull(): boolean {
+    return this.players.size >= this.maxPlayers;
   }
 
   public getRoster(): RoomRoster {
     return this.botEngine.getRoster();
+  }
+
+  public getSummary(): RoomSummary {
+    return {
+      roomCode: this.roomCode,
+      isPrivate: this.isPrivate,
+      playerCount: this.players.size,
+      maxPlayers: this.maxPlayers,
+      mapSeed: this.mapSeed,
+      roster: this.getRoster(),
+    };
+  }
+
+  public kickDuplicateUser(userId: number, exceptSocketId: string): void {
+    for (const [oldId, existing] of this.players.entries()) {
+      if (existing.userId === userId && oldId !== exceptSocketId) {
+        existing.socket.emit('session:replaced', {
+          reason: 'Tài khoản của bạn đã đăng nhập ở một tab/thiết bị khác.',
+        });
+        this.removePlayer(oldId);
+      }
+    }
+  }
+
+  public upgradePlayerSession(
+    socketId: string,
+    newUserId: number,
+    newUsername: string
+  ): boolean {
+    const p = this.players.get(socketId);
+    if (!p) return false;
+    p.userId = newUserId;
+    p.username = newUsername;
+    p.isGuest = false;
+    this.broadcastRoomPlayers(Date.now());
+    return true;
   }
 
   private getGuardOnlineCount(): number {
@@ -287,7 +353,7 @@ export class GameRoom {
     const respawnAt = Date.now() + CROP_RESPAWN_MS;
     const timer = setTimeout(() => {
       this.harvestedCrops.delete(cropId);
-      this.io.to(ROOM_NAME).emit('crop:respawn', { cropId });
+      this.io.to(this.socketRoomName).emit('crop:respawn', { cropId });
     }, CROP_RESPAWN_MS);
 
     this.harvestedCrops.set(cropId, { cropId, respawnAt, timer });
@@ -299,9 +365,9 @@ export class GameRoom {
       remainingSec: CROP_RESPAWN_MS / 1000,
     };
     if (excludeSocket) {
-      excludeSocket.to(ROOM_NAME).emit('crop:harvested', payload);
+      excludeSocket.to(this.socketRoomName).emit('crop:harvested', payload);
     } else {
-      this.io.to(ROOM_NAME).emit('crop:harvested', payload);
+      this.io.to(this.socketRoomName).emit('crop:harvested', payload);
     }
   }
 
@@ -368,6 +434,7 @@ export class GameRoom {
       socketId: p.socketId,
       userId: p.userId,
       username: p.username,
+      isGuest: p.isGuest,
       role: p.role,
       characterModel: p.characterModel,
       state: p.state,
@@ -400,7 +467,7 @@ export class GameRoom {
     if (this.botBroadcastAccum >= BOT_BROADCAST_SEC) {
       this.botBroadcastAccum = 0;
       const botsSnapshot: RoomBotsSnapshot = this.botEngine.getSnapshot();
-      this.io.to(ROOM_NAME).emit('room:bots', botsSnapshot);
+      this.io.to(this.socketRoomName).emit('room:bots', botsSnapshot);
     }
   }
 
@@ -600,7 +667,7 @@ export class GameRoom {
     });
 
     if (res.killed) {
-      this.io.to(ROOM_NAME).emit('pvp:kill', {
+      this.io.to(this.socketRoomName).emit('pvp:kill', {
         guardName: guard.username,
         thiefName: res.botName,
         source,
@@ -687,7 +754,7 @@ export class GameRoom {
     guard.socket.emit('pvp:hit', hitPayload);
 
     if (killed) {
-      this.io.to(ROOM_NAME).emit('pvp:kill', {
+      this.io.to(this.socketRoomName).emit('pvp:kill', {
         guardName: guard.username,
         thiefName: thief.username,
         source,
@@ -724,762 +791,728 @@ export class GameRoom {
     for (const p of this.players.values()) {
       snapshots.push(this.serializePlayer(p, now));
     }
-    this.io.to(ROOM_NAME).emit('room:players', snapshots);
+    this.io.to(this.socketRoomName).emit('room:players', snapshots);
   }
 
-  private handleConnection(socket: Socket): void {
-    console.log(`[Socket.IO] Connected: ${socket.id}`);
+  public async addPlayer(
+    socket: Socket,
+    auth: JwtPayload,
+    role: PlayerRole,
+    characterModelRaw?: unknown
+  ): Promise<boolean> {
+    if (this.isFull()) {
+      socket.emit('join_error', {
+        error: `Phòng ${this.roomCode} đã đầy (${this.maxPlayers}/${this.maxPlayers} người chơi)!`,
+      });
+      return false;
+    }
 
-    socket.on(
-      'join_game',
-      async (
-        payload: { token?: string; role?: PlayerRole; characterModel?: string } | undefined
-      ) => {
-        try {
-          if (!isDatabaseReady()) {
-            socket.emit('join_error', {
-              error: 'Database chưa sẵn sàng trên server.',
-            });
-            return;
-          }
-
-          const token = payload?.token;
-          const role = payload?.role;
-          if (!token || (role !== 'thief' && role !== 'guard')) {
-            socket.emit('join_error', {
-              error: 'Thiếu token xác thực hoặc phe không hợp lệ.',
-            });
-            return;
-          }
-
-          const auth = verifyJwtToken(token);
-          const profiles = await ensureBothProfiles(auth.userId);
-
-          for (const [oldId, existing] of this.players.entries()) {
-            if (existing.userId === auth.userId && oldId !== socket.id) {
-              existing.socket.emit('session:replaced', {
-                reason: 'Tài khoản của bạn đã đăng nhập ở một tab/thiết bị khác.',
-              });
-              this.removePlayer(oldId);
-              existing.socket.leave(ROOM_NAME);
-            }
-          }
-
-          const flashLvl = profiles.guard.upgrades.flashlightLevel;
-          const initialRange = role === 'guard' ? 36 + flashLvl * 8 : 36;
-          const initialHalfDeg = role === 'guard' ? 22 + flashLvl * 2 : 22;
-          const now = Date.now();
-
-          const initialDog: SerializedPlayerDog | null =
-            role === 'guard' && profiles.guard.upgrades.hasDog
-              ? {
-                  x: 1.4,
-                  y: 0,
-                  z: -0.5,
-                  yaw: 0,
-                  state: 'FOLLOW',
-                  isJumping: false,
-                  level: profiles.guard.upgrades.dogLevel,
-                  stunRemaining: 0,
-                }
-              : null;
-
-          const characterModel = sanitizeCharacterModel(payload?.characterModel, role);
-
-          const roomPlayer: RoomPlayer = {
-            socketId: socket.id,
-            socket,
-            userId: auth.userId,
-            username: auth.username,
-            role,
-            characterModel,
-            thiefProfile: profiles.thief,
-            guardProfile: profiles.guard,
-            thiefInventory: { corn: 0, sugarcane: 0, durian: 0 },
-            state: {
-              x: 0,
-              y: 0,
-              z: 0,
-              yaw: 0,
-              isMoving: false,
-              isSprinting: false,
-              isGrounded: true,
-              isFlashlightOn: true,
-              flashlightRange: initialRange,
-              flashlightHalfAngle: (initialHalfDeg * Math.PI) / 180,
-              isHiddenInBush: false,
-              isHarvesting: false,
-              harvestNoiseRadius: 12,
-              equippedWeapon:
-                role === 'thief' ? profiles.thief.upgrades.equippedWeapon : 'none',
-              isAttacking: false,
-              isStunned: false,
-              hp: 100,
-              maxHp: 100,
-            },
-            dogState: initialDog,
-            lastStateAt: now,
-            lastShootAt: 0,
-            lastMeleeAt: 0,
-            lastDogBiteAt: 0,
-            lastPvpHitAt: 0,
-            stunnedUntil: 0,
-            dogStunnedUntil: 0,
-            respawnShieldUntil: now + 2000,
-            patrolMoveSeconds: 0,
-          };
-
-          this.players.set(socket.id, roomPlayer);
-          socket.join(ROOM_NAME);
-
-          // Dynamically despawn 1 bot from the joined role so total stays 10 Guards & 5 Thieves!
-          const roster = this.rebalanceBots(now);
-          const botsSnapshot = this.botEngine.getSnapshot();
-
-          const otherPlayers: SerializedRoomPlayer[] = [];
-          for (const [id, p] of this.players.entries()) {
-            if (id !== socket.id) {
-              otherPlayers.push(this.serializePlayer(p, now));
-            }
-          }
-
-          const guardOnlineCount = this.getGuardOnlineCount();
-
-          socket.emit('room:init', {
-            selfSocketId: socket.id,
-            mapSeed: this.mapSeed,
-            role,
-            user: { id: auth.userId, username: auth.username },
-            profile: role === 'thief' ? profiles.thief : profiles.guard,
-            profiles,
-            players: otherPlayers,
-            harvestedCrops: this.getHarvestedCropList(),
-            guardOnlineCount,
-            roster,
-            bots: botsSnapshot,
-          });
-
-          socket.to(ROOM_NAME).emit('player:joined', {
-            player: this.serializePlayer(roomPlayer, now),
-            guardOnlineCount,
-            roster,
-          });
-          this.io.to(ROOM_NAME).emit('room:bots', botsSnapshot);
-
-          console.log(
-            `[GameRoom] + ${auth.username} (${role}) | Guards: ${roster.totalGuards} (${roster.humanGuards}P/${roster.botGuards}B) | Thieves: ${roster.totalThieves} (${roster.humanThieves}P/${roster.botThieves}B)`
-          );
-        } catch (err) {
-          socket.emit('join_error', {
-            error:
-              err instanceof Error
-                ? err.message
-                : 'Không thể tham gia phòng chơi online.',
-          });
-        }
+    const isGuest = Boolean(auth.isGuest && auth.guestId);
+    let profiles;
+    if (isGuest) {
+      const guestRec = guestStore.getOrRestoreGuest(
+        auth.guestId!,
+        auth.userId,
+        auth.username
+      );
+      profiles = guestRec.profiles;
+    } else {
+      if (!isDatabaseReady()) {
+        socket.emit('join_error', {
+          error:
+            'Database chưa sẵn sàng trên server. Bạn có thể bấm "Chơi Ngay (Khách)"!',
+        });
+        return false;
       }
-    );
+      profiles = await ensureBothProfiles(auth.userId);
+    }
 
-    socket.on('player:state', (raw: Partial<PlayerSyncState> | undefined) => {
-      const p = this.players.get(socket.id);
-      if (!p || !raw) return;
+    this.kickDuplicateUser(auth.userId, socket.id);
 
-      const now = Date.now();
-      const dtSec = Math.min(0.25, Math.max(0, (now - p.lastStateAt) / 1000));
-      p.lastStateAt = now;
+    const flashLvl = profiles.guard.upgrades.flashlightLevel;
+    const initialRange = role === 'guard' ? 36 + flashLvl * 8 : 36;
+    const initialHalfDeg = role === 'guard' ? 22 + flashLvl * 2 : 22;
+    const now = Date.now();
+    this.lastActiveAt = now;
 
-      const isStunned = now < p.stunnedUntil;
-      const nextX = isStunned
-        ? p.state.x
-        : Math.max(-78, Math.min(78, finiteOr(raw.x, p.state.x)));
-      const nextY = isStunned
-        ? 0
-        : Math.max(0, Math.min(6, finiteOr(raw.y, p.state.y)));
-      const nextZ = isStunned
-        ? p.state.z
-        : Math.max(-78, Math.min(78, finiteOr(raw.z, p.state.z)));
-      const movedDist = Math.hypot(nextX - p.state.x, nextZ - p.state.z);
+    const initialDog: SerializedPlayerDog | null =
+      role === 'guard' && profiles.guard.upgrades.hasDog
+        ? {
+            x: 1.4,
+            y: 0,
+            z: -0.5,
+            yaw: 0,
+            state: 'FOLLOW',
+            isJumping: false,
+            level: profiles.guard.upgrades.dogLevel,
+            stunRemaining: 0,
+          }
+        : null;
 
-      let nextHp = p.state.hp;
-      if (raw.hp !== undefined && now - p.lastPvpHitAt > 450) {
-        const clientHp = Math.max(0, Math.min(p.state.maxHp, finiteOr(raw.hp, p.state.hp)));
-        if (clientHp < p.state.hp) {
-          nextHp = clientHp;
-        } else {
-          nextHp = Math.min(clientHp, p.state.hp + 16 * Math.max(0.05, dtSec));
-        }
-      }
+    const characterModel = sanitizeCharacterModel(characterModelRaw, role);
 
-      p.state = {
-        x: nextX,
-        y: nextY,
-        z: nextZ,
-        yaw: finiteOr(raw.yaw, p.state.yaw),
-        isMoving: !isStunned && Boolean(raw.isMoving),
-        isSprinting: !isStunned && Boolean(raw.isSprinting),
-        isGrounded: raw.isGrounded !== undefined ? Boolean(raw.isGrounded) : true,
-        isFlashlightOn: Boolean(raw.isFlashlightOn),
-        flashlightRange: Math.max(
-          12,
-          Math.min(82, finiteOr(raw.flashlightRange, p.state.flashlightRange))
-        ),
-        flashlightHalfAngle: Math.max(
-          0.2,
-          Math.min(0.7, finiteOr(raw.flashlightHalfAngle, p.state.flashlightHalfAngle))
-        ),
-        isHiddenInBush: p.role === 'thief' && Boolean(raw.isHiddenInBush),
-        isHarvesting: p.role === 'thief' && Boolean(raw.isHarvesting),
-        harvestNoiseRadius: Math.max(3, Math.min(16, finiteOr(raw.harvestNoiseRadius, 12))),
+    const roomPlayer: RoomPlayer = {
+      socketId: socket.id,
+      socket,
+      userId: auth.userId,
+      username: auth.username,
+      isGuest,
+      role,
+      characterModel,
+      thiefProfile: profiles.thief,
+      guardProfile: profiles.guard,
+      thiefInventory: { corn: 0, sugarcane: 0, durian: 0 },
+      state: {
+        x: 0,
+        y: 0,
+        z: 0,
+        yaw: 0,
+        isMoving: false,
+        isSprinting: false,
+        isGrounded: true,
+        isFlashlightOn: true,
+        flashlightRange: initialRange,
+        flashlightHalfAngle: (initialHalfDeg * Math.PI) / 180,
+        isHiddenInBush: false,
+        isHarvesting: false,
+        harvestNoiseRadius: 12,
         equippedWeapon:
-          p.role === 'thief' && (raw.equippedWeapon === 'knife' || raw.equippedWeapon === 'stick')
-            ? raw.equippedWeapon
-            : 'none',
-        isAttacking: !isStunned && Boolean(raw.isAttacking),
-        isStunned,
-        hp: nextHp,
-        maxHp: p.state.maxHp,
-      };
+          role === 'thief' ? profiles.thief.upgrades.equippedWeapon : 'none',
+        isAttacking: false,
+        isStunned: false,
+        hp: 100,
+        maxHp: 100,
+      },
+      dogState: initialDog,
+      lastStateAt: now,
+      lastShootAt: 0,
+      lastMeleeAt: 0,
+      lastDogBiteAt: 0,
+      lastPvpHitAt: 0,
+      stunnedUntil: 0,
+      dogStunnedUntil: 0,
+      respawnShieldUntil: now + 2000,
+      patrolMoveSeconds: 0,
+    };
 
-      if (p.role === 'guard' && !isStunned && p.state.isMoving && movedDist > 0.04) {
-        p.patrolMoveSeconds += dtSec;
-        if (p.patrolMoveSeconds >= GUARD_PATROL_SALARY_INTERVAL_SEC) {
-          p.patrolMoveSeconds -= GUARD_PATROL_SALARY_INTERVAL_SEC;
-          p.guardProfile.money += GUARD_PATROL_SALARY_AMOUNT;
-          p.guardProfile.stats.totalEarned += GUARD_PATROL_SALARY_AMOUNT;
-          p.socket.emit('guard:salary', {
-            amount: GUARD_PATROL_SALARY_AMOUNT,
-            money: p.guardProfile.money,
-            profile: p.guardProfile,
-          });
-          void savePlayerProfile(
-            p.userId,
-            'guard',
-            p.guardProfile.money,
-            p.guardProfile.upgrades,
-            p.guardProfile.stats
-          ).catch((err) => {
-            console.error('[GameRoom] Failed saving guard patrol salary:', err);
-          });
-        }
+    this.players.set(socket.id, roomPlayer);
+    socket.join(this.socketRoomName);
+
+    const roster = this.rebalanceBots(now);
+    const botsSnapshot = this.botEngine.getSnapshot();
+
+    const otherPlayers: SerializedRoomPlayer[] = [];
+    for (const [id, p] of this.players.entries()) {
+      if (id !== socket.id) {
+        otherPlayers.push(this.serializePlayer(p, now));
       }
+    }
+
+    const guardOnlineCount = this.getGuardOnlineCount();
+
+    socket.emit('room:init', {
+      selfSocketId: socket.id,
+      roomCode: this.roomCode,
+      isPrivate: this.isPrivate,
+      maxPlayers: this.maxPlayers,
+      mapSeed: this.mapSeed,
+      role,
+      user: { id: auth.userId, username: auth.username, isGuest },
+      profile: role === 'thief' ? profiles.thief : profiles.guard,
+      profiles,
+      players: otherPlayers,
+      harvestedCrops: this.getHarvestedCropList(),
+      guardOnlineCount,
+      roster,
+      bots: botsSnapshot,
     });
 
-    socket.on(
-      'dog:sync',
-      (
-        raw:
-          | {
-              x?: number;
-              y?: number;
-              z?: number;
-              yaw?: number;
-              state?: 'FOLLOW' | 'CHASE' | 'STUNNED' | 'RETURN';
-              isJumping?: boolean;
-            }
-          | undefined
-      ) => {
-        const p = this.players.get(socket.id);
-        if (!p || p.role !== 'guard' || !p.guardProfile.upgrades.hasDog || !raw) return;
-
-        const now = Date.now();
-        const stunRem = Math.max(0, (p.dogStunnedUntil - now) / 1000);
-        const validState =
-          raw.state === 'FOLLOW' ||
-          raw.state === 'CHASE' ||
-          raw.state === 'RETURN' ||
-          raw.state === 'STUNNED'
-            ? raw.state
-            : 'FOLLOW';
-
-        p.dogState = {
-          x: Math.max(-78, Math.min(78, finiteOr(raw.x, p.state.x))),
-          y: Math.max(0, Math.min(4, finiteOr(raw.y, 0))),
-          z: Math.max(-78, Math.min(78, finiteOr(raw.z, p.state.z))),
-          yaw: finiteOr(raw.yaw, p.state.yaw),
-          state: stunRem > 0 ? 'STUNNED' : validState,
-          isJumping: stunRem <= 0 && Boolean(raw.isJumping),
-          level: p.guardProfile.upgrades.dogLevel,
-          stunRemaining: Number(stunRem.toFixed(2)),
-        };
-      }
-    );
-
-    socket.on(
-      'dog:bark',
-      (payload: { x?: number; z?: number; inBush?: boolean } | undefined) => {
-        const p = this.players.get(socket.id);
-        if (!p || p.role !== 'guard' || !p.guardProfile.upgrades.hasDog) return;
-        socket.to(ROOM_NAME).emit('dog:bark', {
-          ownerSocketId: socket.id,
-          ownerName: p.username,
-          x: finiteOr(payload?.x, p.dogState?.x ?? p.state.x),
-          z: finiteOr(payload?.z, p.dogState?.z ?? p.state.z),
-          inBush: Boolean(payload?.inBush),
-        });
-      }
-    );
-
-    // Guard's Wolf bites EITHER a Human Thief OR a Bot Thief!
-    socket.on(
-      'combat:dog_bite',
-      (payload: { targetSocketId?: string } | undefined) => {
-        const guard = this.players.get(socket.id);
-        if (!guard || guard.role !== 'guard' || !guard.guardProfile.upgrades.hasDog) return;
-        if (!guard.dogState) return;
-
-        const now = Date.now();
-        if (now < guard.dogStunnedUntil) return;
-        if (now - guard.lastDogBiteAt < 1050) return;
-
-        const targetId = typeof payload?.targetSocketId === 'string' ? payload.targetSocketId : '';
-        const dogStats = getGuardDogStats(guard.guardProfile.upgrades.dogLevel);
-
-        // Case A: Biting a Bot Thief ([BOT] Trộm #1..5)
-        if (targetId.startsWith('bot_thief_')) {
-          const botThief = this.botEngine.getThiefBotById(targetId);
-          if (!botThief || botThief.fsmState === 'DEAD') return;
-          const dist = Math.hypot(guard.dogState.x - botThief.x, guard.dogState.z - botThief.z);
-          if (dist > 4.2) return;
-
-          guard.lastDogBiteAt = now;
-          void this.applyGuardHitOnThiefBot(
-            guard,
-            targetId,
-            dogStats.biteDamage,
-            'dog',
-            guard.dogState.x,
-            guard.dogState.z
-          );
-          return;
-        }
-
-        // Case B: Biting a Human Thief
-        const thief = this.players.get(targetId);
-        if (!thief || thief.role !== 'thief') return;
-        if (now < thief.respawnShieldUntil) return;
-
-        const dist = Math.hypot(
-          guard.dogState.x - thief.state.x,
-          guard.dogState.z - thief.state.z
-        );
-        if (dist > 3.8) return;
-
-        guard.lastDogBiteAt = now;
-        void this.applyPvpDamageToThief(guard, thief, dogStats.biteDamage, 'dog', now);
-      }
-    );
-
-    socket.on('crop:harvest', (payload: { cropId?: string; cropType?: string } | undefined) => {
-      const p = this.players.get(socket.id);
-      if (!p || p.role !== 'thief') return;
-      const cropId = typeof payload?.cropId === 'string' ? payload.cropId.trim() : '';
-      if (!cropId || cropId.length > 48) return;
-      if (this.harvestedCrops.has(cropId)) return;
-
-      const cropType: CropType = isCropType(payload?.cropType) ? payload.cropType : 'corn';
-      if (cropType === 'sugarcane' && !p.thiefProfile.upgrades.hasKnife) return;
-      if (cropType === 'durian' && !p.thiefProfile.upgrades.hasStick) return;
-
-      const cap = getThiefBackpackCapacity(p.thiefProfile.upgrades.backpackLevel);
-      if (this.getInventoryUsed(p.thiefInventory) < cap) {
-        p.thiefInventory[cropType] += 1;
-        p.thiefProfile.stats.cropsStolen += 1;
-      }
-
-      this.markCropHarvested(cropId, socket.id, p.username, socket);
+    socket.to(this.socketRoomName).emit('player:joined', {
+      player: this.serializePlayer(roomPlayer, now),
+      guardOnlineCount,
+      roster,
     });
+    this.io.to(this.socketRoomName).emit('room:bots', botsSnapshot);
 
-    socket.on(
-      'combat:shoot',
-      (
-        payload:
-          | {
-              origin?: { x: number; y: number; z: number };
-              dir?: { x: number; y: number; z: number };
-              speed?: number;
-            }
-          | undefined
-      ) => {
-        const p = this.players.get(socket.id);
-        if (!p || p.role !== 'guard' || !payload?.origin || !payload?.dir) return;
+    console.log(
+      `[GameRoom:${this.roomCode}] + ${auth.username}${isGuest ? ' (Guest)' : ''} (${role}) | ${this.players.size}/${this.maxPlayers} | Guards: ${roster.totalGuards} (${roster.humanGuards}P/${roster.botGuards}B) | Thieves: ${roster.totalThieves} (${roster.humanThieves}P/${roster.botThieves}B)`
+    );
+    return true;
+  }
 
-        const now = Date.now();
-        if (now < p.stunnedUntil) return;
+  public handlePlayerState(
+    socketId: string,
+    raw: Partial<PlayerSyncState> | undefined
+  ): void {
+    const p = this.players.get(socketId);
+    if (!p || !raw) return;
 
-        const gunStats = getGuardGunStats(p.guardProfile.upgrades.gunLevel);
-        if (now - p.lastShootAt < Math.max(480, gunStats.cooldownMs - 140)) return;
-        p.lastShootAt = now;
+    const now = Date.now();
+    this.lastActiveAt = now;
+    const dtSec = Math.min(0.25, Math.max(0, (now - p.lastStateAt) / 1000));
+    p.lastStateAt = now;
 
-        const origin = {
-          x: finiteOr(payload.origin.x, p.state.x),
-          y: finiteOr(payload.origin.y, p.state.y + 1.32),
-          z: finiteOr(payload.origin.z, p.state.z),
-        };
-        const dx = finiteOr(payload.dir.x, 0);
-        const dy = finiteOr(payload.dir.y, -0.02);
-        const dz = finiteOr(payload.dir.z, 1);
-        const len = Math.hypot(dx, dy, dz) || 1;
-        const dir = { x: dx / len, y: dy / len, z: dz / len };
-        const speed = gunStats.bulletSpeed;
+    const isStunned = now < p.stunnedUntil;
+    const nextX = isStunned
+      ? p.state.x
+      : Math.max(-78, Math.min(78, finiteOr(raw.x, p.state.x)));
+    const nextY = isStunned
+      ? 0
+      : Math.max(0, Math.min(6, finiteOr(raw.y, p.state.y)));
+    const nextZ = isStunned
+      ? p.state.z
+      : Math.max(-78, Math.min(78, finiteOr(raw.z, p.state.z)));
+    const movedDist = Math.hypot(nextX - p.state.x, nextZ - p.state.z);
 
-        this.bullets.push({
-          shooterSocketId: socket.id,
-          shooterName: p.username,
-          x: origin.x,
-          y: origin.y,
-          z: origin.z,
-          vx: dir.x * speed,
-          vy: dir.y * speed,
-          vz: dir.z * speed,
-          rawDamage: gunStats.rawDamage,
-          age: 0,
-          maxAge: 1.65,
+    let nextHp = p.state.hp;
+    if (raw.hp !== undefined && now - p.lastPvpHitAt > 450) {
+      const clientHp = Math.max(0, Math.min(p.state.maxHp, finiteOr(raw.hp, p.state.hp)));
+      if (clientHp < p.state.hp) {
+        nextHp = clientHp;
+      } else {
+        nextHp = Math.min(clientHp, p.state.hp + 16 * Math.max(0.05, dtSec));
+      }
+    }
+
+    p.state = {
+      x: nextX,
+      y: nextY,
+      z: nextZ,
+      yaw: finiteOr(raw.yaw, p.state.yaw),
+      isMoving: !isStunned && Boolean(raw.isMoving),
+      isSprinting: !isStunned && Boolean(raw.isSprinting),
+      isGrounded: raw.isGrounded !== undefined ? Boolean(raw.isGrounded) : true,
+      isFlashlightOn: Boolean(raw.isFlashlightOn),
+      flashlightRange: Math.max(
+        12,
+        Math.min(82, finiteOr(raw.flashlightRange, p.state.flashlightRange))
+      ),
+      flashlightHalfAngle: Math.max(
+        0.2,
+        Math.min(0.7, finiteOr(raw.flashlightHalfAngle, p.state.flashlightHalfAngle))
+      ),
+      isHiddenInBush: p.role === 'thief' && Boolean(raw.isHiddenInBush),
+      isHarvesting: p.role === 'thief' && Boolean(raw.isHarvesting),
+      harvestNoiseRadius: Math.max(3, Math.min(16, finiteOr(raw.harvestNoiseRadius, 12))),
+      equippedWeapon:
+        p.role === 'thief' && (raw.equippedWeapon === 'knife' || raw.equippedWeapon === 'stick')
+          ? raw.equippedWeapon
+          : 'none',
+      isAttacking: !isStunned && Boolean(raw.isAttacking),
+      isStunned,
+      hp: nextHp,
+      maxHp: p.state.maxHp,
+    };
+
+    if (p.role === 'guard' && !isStunned && p.state.isMoving && movedDist > 0.04) {
+      p.patrolMoveSeconds += dtSec;
+      if (p.patrolMoveSeconds >= GUARD_PATROL_SALARY_INTERVAL_SEC) {
+        p.patrolMoveSeconds -= GUARD_PATROL_SALARY_INTERVAL_SEC;
+        p.guardProfile.money += GUARD_PATROL_SALARY_AMOUNT;
+        p.guardProfile.stats.totalEarned += GUARD_PATROL_SALARY_AMOUNT;
+        p.socket.emit('guard:salary', {
+          amount: GUARD_PATROL_SALARY_AMOUNT,
+          money: p.guardProfile.money,
+          profile: p.guardProfile,
         });
-
-        socket.to(ROOM_NAME).emit('combat:shot', {
-          shooterId: socket.id,
-          shooterName: p.username,
-          origin,
-          dir,
-          speed,
-        });
-      }
-    );
-
-    socket.on(
-      'combat:melee',
-      (
-        payload:
-          | {
-              origin?: { x: number; y: number; z: number };
-              dir?: { x: number; z: number };
-              weapon?: 'knife' | 'stick';
-            }
-          | undefined
-      ) => {
-        const attacker = this.players.get(socket.id);
-        if (!attacker || attacker.role !== 'thief' || !payload) return;
-
-        const weapon = payload.weapon === 'stick' ? 'stick' : payload.weapon === 'knife' ? 'knife' : null;
-        if (!weapon) return;
-        if (weapon === 'knife' && !attacker.thiefProfile.upgrades.hasKnife) return;
-        if (weapon === 'stick' && !attacker.thiefProfile.upgrades.hasStick) return;
-
-        const now = Date.now();
-        if (now - attacker.lastMeleeAt < 380) return;
-        attacker.lastMeleeAt = now;
-
-        const ox = finiteOr(payload.origin?.x, attacker.state.x);
-        const oz = finiteOr(payload.origin?.z, attacker.state.z);
-        const fdx = finiteOr(payload.dir?.x, Math.sin(attacker.state.yaw));
-        const fdz = finiteOr(payload.dir?.z, Math.cos(attacker.state.yaw));
-        const flen = Math.hypot(fdx, fdz) || 1;
-        const fwdX = fdx / flen;
-        const fwdZ = fdz / flen;
-        const range = weapon === 'stick' ? 5.2 : 3.9;
-
-        // 1. Check Human Guards & Human Guards' Wolves
-        for (const target of this.players.values()) {
-          if (target.role !== 'guard' || target.socketId === attacker.socketId) continue;
-
-          const gdx = target.state.x - ox;
-          const gdz = target.state.z - oz;
-          const gDist = Math.hypot(gdx, gdz);
-          if (gDist <= range + 0.65) {
-            const dot = gDist > 1e-4 ? (gdx * fwdX + gdz * fwdZ) / gDist : 1;
-            if (gDist <= 2.2 || dot >= 0.12) {
-              target.stunnedUntil = Math.max(
-                target.stunnedUntil,
-                now + GUARD_MELEE_STUN_SEC * 1000
-              );
-              target.state.isStunned = true;
-
-              const stunPayload = {
-                targetSocketId: target.socketId,
-                targetName: target.username,
-                attackerSocketId: attacker.socketId,
-                attackerName: attacker.username,
-                durationSec: GUARD_MELEE_STUN_SEC,
-                weapon,
-              };
-              target.socket.emit('pvp:stunned', stunPayload);
-              attacker.socket.emit('pvp:stunned', stunPayload);
-            }
-          }
-
-          if (target.guardProfile.upgrades.hasDog && target.dogState) {
-            const ddx = target.dogState.x - ox;
-            const ddz = target.dogState.z - oz;
-            const dDist = Math.hypot(ddx, ddz);
-            if (dDist <= range + 0.7) {
-              const dot = dDist > 1e-4 ? (ddx * fwdX + ddz * fwdZ) / dDist : 1;
-              if (dDist <= 2.3 || dot >= 0.12) {
-                const dogStats = getGuardDogStats(target.guardProfile.upgrades.dogLevel);
-                const stunSec = dogStats.stunDurationSec;
-                target.dogStunnedUntil = Math.max(
-                  target.dogStunnedUntil,
-                  now + stunSec * 1000
-                );
-                target.dogState.state = 'STUNNED';
-                target.dogState.stunRemaining = stunSec;
-
-                const dogStunPayload = {
-                  ownerSocketId: target.socketId,
-                  ownerName: target.username,
-                  attackerSocketId: attacker.socketId,
-                  attackerName: attacker.username,
-                  durationSec: stunSec,
-                  weapon,
-                };
-                target.socket.emit('dog:stunned', dogStunPayload);
-                attacker.socket.emit('dog:stunned', dogStunPayload);
-              }
-            }
-          }
-        }
-
-        // 2. Check Server Bot Guards (Cow.gltf -> 5s stun) & Bot Wolves (Wolf.gltf -> 3.5s/4.5s stun)!
-        const botRes = this.botEngine.applyThiefMeleeToBots(ox, oz, fwdX, fwdZ, range, weapon);
-        if (botRes.guardStunned > 0 || botRes.wolfStunned > 0) {
-          attacker.socket.emit('bot:melee_stun', botRes);
-        }
-      }
-    );
-
-    // =========================================================================
-    // SERVER-AUTHORITATIVE ONLINE SHOP TRANSACTIONS (IMMEDIATE NEON DB SAVE)
-    // =========================================================================
-
-    socket.on(
-      'shop:thief_sell',
-      async (
-        payload: { cropType?: 'all' | CropType } | undefined,
-        ack?: (res: {
-          ok: boolean;
-          error?: string;
-          earned?: number;
-          totalSold?: number;
-          profile?: ThiefProfile;
-          inventory?: CropInventory;
-        }) => void
-      ) => {
-        const p = this.players.get(socket.id);
-        if (!p || p.role !== 'thief') {
-          ack?.({ ok: false, error: 'Chỉ Phe Ăn Trộm mới có thể bán nông sản.' });
-          return;
-        }
-
-        const target = payload?.cropType ?? 'all';
-        let totalSold = 0;
-        let earned = 0;
-
-        if (target === 'all') {
-          const types: CropType[] = ['corn', 'sugarcane', 'durian'];
-          for (const t of types) {
-            const qty = p.thiefInventory[t];
-            if (qty > 0) {
-              totalSold += qty;
-              earned += qty * CROP_SELL_PRICES[t];
-              p.thiefInventory[t] = 0;
-            }
-          }
-        } else if (isCropType(target)) {
-          const qty = p.thiefInventory[target];
-          if (qty > 0) {
-            totalSold = qty;
-            earned = qty * CROP_SELL_PRICES[target];
-            p.thiefInventory[target] = 0;
-          }
-        }
-
-        if (totalSold <= 0) {
-          ack?.({
-            ok: false,
-            error: 'Balo đang trống — hãy ra ruộng hái nông sản trước!',
-            earned: 0,
-            totalSold: 0,
-            profile: p.thiefProfile,
-            inventory: { ...p.thiefInventory },
-          });
-          return;
-        }
-
-        p.thiefProfile.money += earned;
-        p.thiefProfile.stats.totalEarned += earned;
-
-        try {
-          await savePlayerProfile(
-            p.userId,
-            'thief',
-            p.thiefProfile.money,
-            p.thiefProfile.upgrades,
-            p.thiefProfile.stats
-          );
-          ack?.({
-            ok: true,
-            earned,
-            totalSold,
-            profile: p.thiefProfile,
-            inventory: { ...p.thiefInventory },
-          });
-        } catch (err) {
-          console.error('[GameRoom] Failed saving thief sell to Neon DB:', err);
-          ack?.({ ok: false, error: 'Lỗi lưu giao dịch lên database.' });
-        }
-      }
-    );
-
-    socket.on(
-      'shop:thief_buy_tool',
-      async (
-        payload: { tool?: ThiefToolKey } | undefined,
-        ack?: (res: { ok: boolean; error?: string; profile?: ThiefProfile }) => void
-      ) => {
-        const p = this.players.get(socket.id);
-        if (!p || p.role !== 'thief') {
-          ack?.({ ok: false, error: 'Không hợp lệ.' });
-          return;
-        }
-        const tool = payload?.tool;
-        if (tool !== 'knife' && tool !== 'stick') {
-          ack?.({ ok: false, error: 'Dụng cụ không hợp lệ.' });
-          return;
-        }
-        try {
-          const res = await applyThiefBuyTool(p.userId, p.thiefProfile, tool);
-          ack?.(res);
-        } catch (err) {
-          console.error('[GameRoom] Failed thief buy tool:', err);
-          ack?.({ ok: false, error: 'Lỗi lưu dữ liệu lên database.' });
-        }
-      }
-    );
-
-    socket.on(
-      'shop:thief_buy_upgrade',
-      async (
-        payload: { key?: ThiefUpgradeKey } | undefined,
-        ack?: (res: {
-          ok: boolean;
-          error?: string;
-          newLevel?: number;
-          profile?: ThiefProfile;
-        }) => void
-      ) => {
-        const p = this.players.get(socket.id);
-        if (!p || p.role !== 'thief') {
-          ack?.({ ok: false, error: 'Không hợp lệ.' });
-          return;
-        }
-        const key = payload?.key;
-        if (
-          key !== 'backpackLevel' &&
-          key !== 'toolLevel' &&
-          key !== 'bootsLevel' &&
-          key !== 'armorLevel'
-        ) {
-          ack?.({ ok: false, error: 'Nâng cấp không hợp lệ.' });
-          return;
-        }
-        try {
-          const res = await applyThiefBuyUpgrade(p.userId, p.thiefProfile, key);
-          ack?.(res);
-        } catch (err) {
-          console.error('[GameRoom] Failed thief upgrade:', err);
-          ack?.({ ok: false, error: 'Lỗi lưu nâng cấp lên database.' });
-        }
-      }
-    );
-
-    socket.on(
-      'shop:thief_equip',
-      (payload: { weapon?: 'knife' | 'stick' } | undefined) => {
-        const p = this.players.get(socket.id);
-        if (!p || p.role !== 'thief') return;
-        const w = payload?.weapon;
-        if (w === 'knife' && p.thiefProfile.upgrades.hasKnife) {
-          p.thiefProfile.upgrades.equippedWeapon = 'knife';
-        } else if (w === 'stick' && p.thiefProfile.upgrades.hasStick) {
-          p.thiefProfile.upgrades.equippedWeapon = 'stick';
-        } else {
-          return;
-        }
         void savePlayerProfile(
           p.userId,
-          'thief',
-          p.thiefProfile.money,
-          p.thiefProfile.upgrades,
-          p.thiefProfile.stats
-        ).catch(() => {});
+          'guard',
+          p.guardProfile.money,
+          p.guardProfile.upgrades,
+          p.guardProfile.stats
+        ).catch((err) => {
+          console.error('[GameRoom] Failed saving guard patrol salary:', err);
+        });
       }
-    );
+    }
+  }
 
-    socket.on(
-      'shop:guard_buy',
-      async (
-        payload: { item?: GuardShopItemKey } | undefined,
-        ack?: (res: {
-          ok: boolean;
-          error?: string;
-          newLevel?: number;
-          profile?: GuardProfile;
-        }) => void
-      ) => {
-        const p = this.players.get(socket.id);
-        if (!p || p.role !== 'guard') {
-          ack?.({ ok: false, error: 'Chỉ Phe Bảo Vệ mới mở được Cửa Hàng Bảo Vệ.' });
-          return;
+  public handleDogSync(
+    socketId: string,
+    raw:
+      | {
+          x?: number;
+          y?: number;
+          z?: number;
+          yaw?: number;
+          state?: 'FOLLOW' | 'CHASE' | 'STUNNED' | 'RETURN';
+          isJumping?: boolean;
         }
-        const item = payload?.item;
-        if (
-          item !== 'flashlightLevel' &&
-          item !== 'buyDog' &&
-          item !== 'dogLevel' &&
-          item !== 'bootsLevel' &&
-          item !== 'gunLevel'
-        ) {
-          ack?.({ ok: false, error: 'Vật phẩm nâng cấp không hợp lệ.' });
-          return;
-        }
+      | undefined
+  ): void {
+    const p = this.players.get(socketId);
+    if (!p || p.role !== 'guard' || !p.guardProfile.upgrades.hasDog || !raw) return;
 
-        try {
-          const res = await applyGuardShopPurchase(p.userId, p.guardProfile, item);
-          if (res.ok) {
-            if (item === 'buyDog' && !p.dogState) {
-              p.dogState = {
-                x: p.state.x + 1.4,
-                y: 0,
-                z: p.state.z - 0.5,
-                yaw: p.state.yaw,
-                state: 'FOLLOW',
-                isJumping: false,
-                level: 1,
-                stunRemaining: 0,
-              };
-            } else if (item === 'dogLevel' && p.dogState) {
-              p.dogState.level = p.guardProfile.upgrades.dogLevel;
-            }
-          }
-          ack?.(res);
-        } catch (err) {
-          console.error('[GameRoom] Failed guard shop purchase:', err);
-          ack?.({ ok: false, error: 'Lỗi lưu nâng cấp lên database.' });
-        }
-      }
-    );
+    const now = Date.now();
+    const stunRem = Math.max(0, (p.dogStunnedUntil - now) / 1000);
+    const validState =
+      raw.state === 'FOLLOW' ||
+      raw.state === 'CHASE' ||
+      raw.state === 'RETURN' ||
+      raw.state === 'STUNNED'
+        ? raw.state
+        : 'FOLLOW';
 
-    socket.on('leave_game', () => {
-      this.removePlayer(socket.id);
-      socket.leave(ROOM_NAME);
-    });
+    p.dogState = {
+      x: Math.max(-78, Math.min(78, finiteOr(raw.x, p.state.x))),
+      y: Math.max(0, Math.min(4, finiteOr(raw.y, 0))),
+      z: Math.max(-78, Math.min(78, finiteOr(raw.z, p.state.z))),
+      yaw: finiteOr(raw.yaw, p.state.yaw),
+      state: stunRem > 0 ? 'STUNNED' : validState,
+      isJumping: stunRem <= 0 && Boolean(raw.isJumping),
+      level: p.guardProfile.upgrades.dogLevel,
+      stunRemaining: Number(stunRem.toFixed(2)),
+    };
+  }
 
-    socket.on('disconnect', () => {
-      this.removePlayer(socket.id);
-      console.log(`[Socket.IO] Disconnected: ${socket.id}`);
+  public handleDogBark(
+    socket: Socket,
+    payload: { x?: number; z?: number; inBush?: boolean } | undefined
+  ): void {
+    const p = this.players.get(socket.id);
+    if (!p || p.role !== 'guard' || !p.guardProfile.upgrades.hasDog) return;
+    socket.to(this.socketRoomName).emit('dog:bark', {
+      ownerSocketId: socket.id,
+      ownerName: p.username,
+      x: finiteOr(payload?.x, p.dogState?.x ?? p.state.x),
+      z: finiteOr(payload?.z, p.dogState?.z ?? p.state.z),
+      inBush: Boolean(payload?.inBush),
     });
   }
 
-  private removePlayer(socketId: string): void {
+  public handleDogBite(
+    socketId: string,
+    payload: { targetSocketId?: string } | undefined
+  ): void {
+    const guard = this.players.get(socketId);
+    if (!guard || guard.role !== 'guard' || !guard.guardProfile.upgrades.hasDog) return;
+    if (!guard.dogState) return;
+
+    const now = Date.now();
+    if (now < guard.dogStunnedUntil) return;
+    if (now - guard.lastDogBiteAt < 1050) return;
+
+    const targetId = typeof payload?.targetSocketId === 'string' ? payload.targetSocketId : '';
+    const dogStats = getGuardDogStats(guard.guardProfile.upgrades.dogLevel);
+
+    if (targetId.startsWith('bot_thief_')) {
+      const botThief = this.botEngine.getThiefBotById(targetId);
+      if (!botThief || botThief.fsmState === 'DEAD') return;
+      const dist = Math.hypot(guard.dogState.x - botThief.x, guard.dogState.z - botThief.z);
+      if (dist > 4.2) return;
+
+      guard.lastDogBiteAt = now;
+      void this.applyGuardHitOnThiefBot(
+        guard,
+        targetId,
+        dogStats.biteDamage,
+        'dog',
+        guard.dogState.x,
+        guard.dogState.z
+      );
+      return;
+    }
+
+    const thief = this.players.get(targetId);
+    if (!thief || thief.role !== 'thief') return;
+    if (now < thief.respawnShieldUntil) return;
+
+    const dist = Math.hypot(
+      guard.dogState.x - thief.state.x,
+      guard.dogState.z - thief.state.z
+    );
+    if (dist > 3.8) return;
+
+    guard.lastDogBiteAt = now;
+    void this.applyPvpDamageToThief(guard, thief, dogStats.biteDamage, 'dog', now);
+  }
+
+  public handleCropHarvest(
+    socket: Socket,
+    payload: { cropId?: string; cropType?: string } | undefined
+  ): void {
+    const p = this.players.get(socket.id);
+    if (!p || p.role !== 'thief') return;
+    const cropId = typeof payload?.cropId === 'string' ? payload.cropId.trim() : '';
+    if (!cropId || cropId.length > 48) return;
+    if (this.harvestedCrops.has(cropId)) return;
+
+    const cropType: CropType = isCropType(payload?.cropType) ? payload.cropType : 'corn';
+    if (cropType === 'sugarcane' && !p.thiefProfile.upgrades.hasKnife) return;
+    if (cropType === 'durian' && !p.thiefProfile.upgrades.hasStick) return;
+
+    const cap = getThiefBackpackCapacity(p.thiefProfile.upgrades.backpackLevel);
+    if (this.getInventoryUsed(p.thiefInventory) < cap) {
+      p.thiefInventory[cropType] += 1;
+      p.thiefProfile.stats.cropsStolen += 1;
+    }
+
+    this.markCropHarvested(cropId, socket.id, p.username, socket);
+  }
+
+  public handleCombatShoot(
+    socket: Socket,
+    payload:
+      | {
+          origin?: { x: number; y: number; z: number };
+          dir?: { x: number; y: number; z: number };
+          speed?: number;
+        }
+      | undefined
+  ): void {
+    const p = this.players.get(socket.id);
+    if (!p || p.role !== 'guard' || !payload?.origin || !payload?.dir) return;
+
+    const now = Date.now();
+    if (now < p.stunnedUntil) return;
+
+    const gunStats = getGuardGunStats(p.guardProfile.upgrades.gunLevel);
+    if (now - p.lastShootAt < Math.max(480, gunStats.cooldownMs - 140)) return;
+    p.lastShootAt = now;
+
+    const origin = {
+      x: finiteOr(payload.origin.x, p.state.x),
+      y: finiteOr(payload.origin.y, p.state.y + 1.32),
+      z: finiteOr(payload.origin.z, p.state.z),
+    };
+    const dx = finiteOr(payload.dir.x, 0);
+    const dy = finiteOr(payload.dir.y, -0.02);
+    const dz = finiteOr(payload.dir.z, 1);
+    const len = Math.hypot(dx, dy, dz) || 1;
+    const dir = { x: dx / len, y: dy / len, z: dz / len };
+    const speed = gunStats.bulletSpeed;
+
+    this.bullets.push({
+      shooterSocketId: socket.id,
+      shooterName: p.username,
+      x: origin.x,
+      y: origin.y,
+      z: origin.z,
+      vx: dir.x * speed,
+      vy: dir.y * speed,
+      vz: dir.z * speed,
+      rawDamage: gunStats.rawDamage,
+      age: 0,
+      maxAge: 1.65,
+    });
+
+    socket.to(this.socketRoomName).emit('combat:shot', {
+      shooterId: socket.id,
+      shooterName: p.username,
+      origin,
+      dir,
+      speed,
+    });
+  }
+
+  public handleCombatMelee(
+    socketId: string,
+    payload:
+      | {
+          origin?: { x: number; y: number; z: number };
+          dir?: { x: number; z: number };
+          weapon?: 'knife' | 'stick';
+        }
+      | undefined
+  ): void {
+    const attacker = this.players.get(socketId);
+    if (!attacker || attacker.role !== 'thief' || !payload) return;
+
+    const weapon = payload.weapon === 'stick' ? 'stick' : payload.weapon === 'knife' ? 'knife' : null;
+    if (!weapon) return;
+    if (weapon === 'knife' && !attacker.thiefProfile.upgrades.hasKnife) return;
+    if (weapon === 'stick' && !attacker.thiefProfile.upgrades.hasStick) return;
+
+    const now = Date.now();
+    if (now - attacker.lastMeleeAt < 380) return;
+    attacker.lastMeleeAt = now;
+
+    const ox = finiteOr(payload.origin?.x, attacker.state.x);
+    const oz = finiteOr(payload.origin?.z, attacker.state.z);
+    const fdx = finiteOr(payload.dir?.x, Math.sin(attacker.state.yaw));
+    const fdz = finiteOr(payload.dir?.z, Math.cos(attacker.state.yaw));
+    const flen = Math.hypot(fdx, fdz) || 1;
+    const fwdX = fdx / flen;
+    const fwdZ = fdz / flen;
+    const range = weapon === 'stick' ? 5.2 : 3.9;
+
+    for (const target of this.players.values()) {
+      if (target.role !== 'guard' || target.socketId === attacker.socketId) continue;
+
+      const gdx = target.state.x - ox;
+      const gdz = target.state.z - oz;
+      const gDist = Math.hypot(gdx, gdz);
+      if (gDist <= range + 0.65) {
+        const dot = gDist > 1e-4 ? (gdx * fwdX + gdz * fwdZ) / gDist : 1;
+        if (gDist <= 2.2 || dot >= 0.12) {
+          target.stunnedUntil = Math.max(
+            target.stunnedUntil,
+            now + GUARD_MELEE_STUN_SEC * 1000
+          );
+          target.state.isStunned = true;
+
+          const stunPayload = {
+            targetSocketId: target.socketId,
+            targetName: target.username,
+            attackerSocketId: attacker.socketId,
+            attackerName: attacker.username,
+            durationSec: GUARD_MELEE_STUN_SEC,
+            weapon,
+          };
+          target.socket.emit('pvp:stunned', stunPayload);
+          attacker.socket.emit('pvp:stunned', stunPayload);
+        }
+      }
+
+      if (target.guardProfile.upgrades.hasDog && target.dogState) {
+        const ddx = target.dogState.x - ox;
+        const ddz = target.dogState.z - oz;
+        const dDist = Math.hypot(ddx, ddz);
+        if (dDist <= range + 0.7) {
+          const dot = dDist > 1e-4 ? (ddx * fwdX + ddz * fwdZ) / dDist : 1;
+          if (dDist <= 2.3 || dot >= 0.12) {
+            const dogStats = getGuardDogStats(target.guardProfile.upgrades.dogLevel);
+            const stunSec = dogStats.stunDurationSec;
+            target.dogStunnedUntil = Math.max(
+              target.dogStunnedUntil,
+              now + stunSec * 1000
+            );
+            target.dogState.state = 'STUNNED';
+            target.dogState.stunRemaining = stunSec;
+
+            const dogStunPayload = {
+              ownerSocketId: target.socketId,
+              ownerName: target.username,
+              attackerSocketId: attacker.socketId,
+              attackerName: attacker.username,
+              durationSec: stunSec,
+              weapon,
+            };
+            target.socket.emit('dog:stunned', dogStunPayload);
+            attacker.socket.emit('dog:stunned', dogStunPayload);
+          }
+        }
+      }
+    }
+
+    const botRes = this.botEngine.applyThiefMeleeToBots(ox, oz, fwdX, fwdZ, range, weapon);
+    if (botRes.guardStunned > 0 || botRes.wolfStunned > 0) {
+      attacker.socket.emit('bot:melee_stun', botRes);
+    }
+  }
+
+  public async handleThiefSell(
+    socketId: string,
+    payload: { cropType?: 'all' | CropType } | undefined,
+    ack?: (res: {
+      ok: boolean;
+      error?: string;
+      earned?: number;
+      totalSold?: number;
+      profile?: ThiefProfile;
+      inventory?: CropInventory;
+    }) => void
+  ): Promise<void> {
+    const p = this.players.get(socketId);
+    if (!p || p.role !== 'thief') {
+      ack?.({ ok: false, error: 'Chỉ Phe Ăn Trộm mới có thể bán nông sản.' });
+      return;
+    }
+
+    const target = payload?.cropType ?? 'all';
+    let totalSold = 0;
+    let earned = 0;
+
+    if (target === 'all') {
+      const types: CropType[] = ['corn', 'sugarcane', 'durian'];
+      for (const t of types) {
+        const qty = p.thiefInventory[t];
+        if (qty > 0) {
+          totalSold += qty;
+          earned += qty * CROP_SELL_PRICES[t];
+          p.thiefInventory[t] = 0;
+        }
+      }
+    } else if (isCropType(target)) {
+      const qty = p.thiefInventory[target];
+      if (qty > 0) {
+        totalSold = qty;
+        earned = qty * CROP_SELL_PRICES[target];
+        p.thiefInventory[target] = 0;
+      }
+    }
+
+    if (totalSold <= 0) {
+      ack?.({
+        ok: false,
+        error: 'Balo đang trống — hãy ra ruộng hái nông sản trước!',
+        earned: 0,
+        totalSold: 0,
+        profile: p.thiefProfile,
+        inventory: { ...p.thiefInventory },
+      });
+      return;
+    }
+
+    p.thiefProfile.money += earned;
+    p.thiefProfile.stats.totalEarned += earned;
+
+    try {
+      await savePlayerProfile(
+        p.userId,
+        'thief',
+        p.thiefProfile.money,
+        p.thiefProfile.upgrades,
+        p.thiefProfile.stats
+      );
+      ack?.({
+        ok: true,
+        earned,
+        totalSold,
+        profile: p.thiefProfile,
+        inventory: { ...p.thiefInventory },
+      });
+    } catch (err) {
+      console.error('[GameRoom] Failed saving thief sell to Neon DB:', err);
+      ack?.({ ok: false, error: 'Lỗi lưu giao dịch lên database.' });
+    }
+  }
+
+  public async handleThiefBuyTool(
+    socketId: string,
+    payload: { tool?: ThiefToolKey } | undefined,
+    ack?: (res: { ok: boolean; error?: string; profile?: ThiefProfile }) => void
+  ): Promise<void> {
+    const p = this.players.get(socketId);
+    if (!p || p.role !== 'thief') {
+      ack?.({ ok: false, error: 'Không hợp lệ.' });
+      return;
+    }
+    const tool = payload?.tool;
+    if (tool !== 'knife' && tool !== 'stick') {
+      ack?.({ ok: false, error: 'Dụng cụ không hợp lệ.' });
+      return;
+    }
+    try {
+      const res = await applyThiefBuyTool(p.userId, p.thiefProfile, tool);
+      ack?.(res);
+    } catch (err) {
+      console.error('[GameRoom] Failed thief buy tool:', err);
+      ack?.({ ok: false, error: 'Lỗi lưu dữ liệu lên database.' });
+    }
+  }
+
+  public async handleThiefBuyUpgrade(
+    socketId: string,
+    payload: { key?: ThiefUpgradeKey } | undefined,
+    ack?: (res: {
+      ok: boolean;
+      error?: string;
+      newLevel?: number;
+      profile?: ThiefProfile;
+    }) => void
+  ): Promise<void> {
+    const p = this.players.get(socketId);
+    if (!p || p.role !== 'thief') {
+      ack?.({ ok: false, error: 'Không hợp lệ.' });
+      return;
+    }
+    const key = payload?.key;
+    if (
+      key !== 'backpackLevel' &&
+      key !== 'toolLevel' &&
+      key !== 'bootsLevel' &&
+      key !== 'armorLevel'
+    ) {
+      ack?.({ ok: false, error: 'Nâng cấp không hợp lệ.' });
+      return;
+    }
+    try {
+      const res = await applyThiefBuyUpgrade(p.userId, p.thiefProfile, key);
+      ack?.(res);
+    } catch (err) {
+      console.error('[GameRoom] Failed thief upgrade:', err);
+      ack?.({ ok: false, error: 'Lỗi lưu nâng cấp lên database.' });
+    }
+  }
+
+  public handleThiefEquip(
+    socketId: string,
+    payload: { weapon?: 'knife' | 'stick' } | undefined
+  ): void {
+    const p = this.players.get(socketId);
+    if (!p || p.role !== 'thief') return;
+    const w = payload?.weapon;
+    if (w === 'knife' && p.thiefProfile.upgrades.hasKnife) {
+      p.thiefProfile.upgrades.equippedWeapon = 'knife';
+    } else if (w === 'stick' && p.thiefProfile.upgrades.hasStick) {
+      p.thiefProfile.upgrades.equippedWeapon = 'stick';
+    } else {
+      return;
+    }
+    void savePlayerProfile(
+      p.userId,
+      'thief',
+      p.thiefProfile.money,
+      p.thiefProfile.upgrades,
+      p.thiefProfile.stats
+    ).catch(() => {});
+  }
+
+  public async handleGuardBuy(
+    socketId: string,
+    payload: { item?: GuardShopItemKey } | undefined,
+    ack?: (res: {
+      ok: boolean;
+      error?: string;
+      newLevel?: number;
+      profile?: GuardProfile;
+    }) => void
+  ): Promise<void> {
+    const p = this.players.get(socketId);
+    if (!p || p.role !== 'guard') {
+      ack?.({ ok: false, error: 'Chỉ Phe Bảo Vệ mới mở được Cửa Hàng Bảo Vệ.' });
+      return;
+    }
+    const item = payload?.item;
+    if (
+      item !== 'flashlightLevel' &&
+      item !== 'buyDog' &&
+      item !== 'dogLevel' &&
+      item !== 'bootsLevel' &&
+      item !== 'gunLevel'
+    ) {
+      ack?.({ ok: false, error: 'Vật phẩm nâng cấp không hợp lệ.' });
+      return;
+    }
+
+    try {
+      const res = await applyGuardShopPurchase(p.userId, p.guardProfile, item);
+      if (res.ok) {
+        if (item === 'buyDog' && !p.dogState) {
+          p.dogState = {
+            x: p.state.x + 1.4,
+            y: 0,
+            z: p.state.z - 0.5,
+            yaw: p.state.yaw,
+            state: 'FOLLOW',
+            isJumping: false,
+            level: 1,
+            stunRemaining: 0,
+          };
+        } else if (item === 'dogLevel' && p.dogState) {
+          p.dogState.level = p.guardProfile.upgrades.dogLevel;
+        }
+      }
+      ack?.(res);
+    } catch (err) {
+      console.error('[GameRoom] Failed guard shop purchase:', err);
+      ack?.({ ok: false, error: 'Lỗi lưu nâng cấp lên database.' });
+    }
+  }
+
+  public removePlayer(socketId: string): void {
     const p = this.players.get(socketId);
     if (!p) return;
 
@@ -1494,19 +1527,22 @@ export class GameRoom {
     }
 
     this.players.delete(socketId);
+    p.socket.leave(this.socketRoomName);
+    this.lastActiveAt = Date.now();
+
     const roster = this.rebalanceBots();
     const guardOnlineCount = this.getGuardOnlineCount();
-    this.io.to(ROOM_NAME).emit('player:left', {
+    this.io.to(this.socketRoomName).emit('player:left', {
       socketId,
       username: p.username,
       guardOnlineCount,
       roster,
     });
     if (this.players.size > 0) {
-      this.io.to(ROOM_NAME).emit('room:bots', this.botEngine.getSnapshot());
+      this.io.to(this.socketRoomName).emit('room:bots', this.botEngine.getSnapshot());
     }
     console.log(
-      `[GameRoom] - ${p.username} (${p.role}) | Guards: ${roster.totalGuards} (${roster.humanGuards}P/${roster.botGuards}B) | Thieves: ${roster.totalThieves} (${roster.humanThieves}P/${roster.botThieves}B)`
+      `[GameRoom:${this.roomCode}] - ${p.username} (${p.role}) | ${this.players.size}/${this.maxPlayers} | Guards: ${roster.totalGuards} (${roster.humanGuards}P/${roster.botGuards}B) | Thieves: ${roster.totalThieves} (${roster.humanThieves}P/${roster.botThieves}B)`
     );
   }
 

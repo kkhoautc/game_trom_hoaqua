@@ -44,6 +44,9 @@ export interface HUDCallbacks {
   onEquipWeapon?: (weapon: 'knife' | 'stick') => void;
   onTriggerAttack?: () => void;
   onSwitchRole?: () => void;
+  onShareRoom?: () => void;
+  onUpgradeGuest?: () => void;
+  onToggleTouchControls?: () => boolean;
 }
 
 export class HUD {
@@ -62,6 +65,11 @@ export class HUD {
   private readonly zoneSubEl: HTMLElement;
   private readonly safePillEl: HTMLElement;
   private readonly onlineBadgeEl: HTMLElement;
+  private readonly roomBarEl: HTMLElement;
+  private readonly roomCodeBadgeEl: HTMLElement;
+  private readonly shareRoomBtnEl: HTMLButtonElement;
+  private readonly upgradeGuestBtnEl: HTMLButtonElement;
+  private readonly touchToggleBtnEl: HTMLButtonElement;
 
   private readonly moneyTextEl: HTMLElement;
   private readonly bagHeaderLabelEl: HTMLElement;
@@ -182,6 +190,27 @@ export class HUD {
     this.zoneSubEl = document.getElementById('hud-zone-sub')!;
     this.safePillEl = document.getElementById('hud-safe-pill')!;
     this.onlineBadgeEl = document.getElementById('hud-online-badge')!;
+    this.roomBarEl = document.getElementById('hud-room-bar')!;
+    this.roomCodeBadgeEl = document.getElementById('hud-room-code-badge')!;
+    this.shareRoomBtnEl = document.getElementById('hud-share-room-btn') as HTMLButtonElement;
+    this.upgradeGuestBtnEl = document.getElementById('hud-upgrade-guest-btn') as HTMLButtonElement;
+    this.touchToggleBtnEl = document.getElementById('hud-touch-toggle-btn') as HTMLButtonElement;
+
+    this.shareRoomBtnEl.addEventListener('click', (e) => {
+      e.stopPropagation();
+      this.callbacks.onShareRoom?.();
+    });
+    this.upgradeGuestBtnEl.addEventListener('click', (e) => {
+      e.stopPropagation();
+      this.callbacks.onUpgradeGuest?.();
+    });
+    this.touchToggleBtnEl.addEventListener('click', (e) => {
+      e.stopPropagation();
+      if (this.callbacks.onToggleTouchControls) {
+        const active = this.callbacks.onToggleTouchControls();
+        this.setTouchToggleVisual(active);
+      }
+    });
 
     this.moneyTextEl = document.getElementById('hud-money')!;
     this.bagHeaderLabelEl = document.getElementById('hud-bag-header-label')!;
@@ -310,11 +339,23 @@ export class HUD {
     this.staticMinimapCanvas = null;
   }
 
+  public setTouchToggleVisual(active: boolean): void {
+    this.touchToggleBtnEl.textContent = active ? '📱 Cảm ứng: BẬT' : '📱 Cảm ứng: TẮT';
+    this.touchToggleBtnEl.className = active
+      ? 'pointer-events-auto w-full flex items-center justify-center gap-1 py-1 px-2 rounded-lg bg-emerald-500/22 hover:bg-emerald-500/35 border border-emerald-400/45 text-[10px] sm:text-[11px] font-sans font-bold text-emerald-200 cursor-pointer transition'
+      : 'pointer-events-auto w-full flex items-center justify-center gap-1 py-1 px-2 rounded-lg bg-white/8 hover:bg-white/18 border border-white/15 text-[10px] sm:text-[11px] font-sans font-semibold text-white/75 cursor-pointer transition';
+  }
+
   public setSessionMode(
     mode: 'offline' | 'online',
     role: PlayerRole,
     username?: string,
-    guardProfile?: GuardProfile
+    guardProfile?: GuardProfile,
+    sessionMeta?: {
+      roomCode?: string;
+      isPrivate?: boolean;
+      isGuest?: boolean;
+    }
   ): void {
     this.sessionMode = mode;
     if (guardProfile) {
@@ -322,17 +363,31 @@ export class HUD {
     }
 
     const isGuard = role === 'guard';
+    const isGuest = Boolean(sessionMeta?.isGuest);
     if (mode === 'online' && username) {
       this.onlineBadgeEl.classList.remove('hidden');
+      const guestTag = isGuest ? ' (Khách)' : '';
       this.onlineBadgeEl.textContent = isGuard
-        ? `🌐 ${username} • 🔦 Bảo Vệ`
-        : `🌐 ${username} • 🌽 Ăn Trộm`;
+        ? `🌐 ${username}${guestTag} • 🔦 Bảo Vệ`
+        : `🌐 ${username}${guestTag} • 🌽 Ăn Trộm`;
       this.onlineBadgeEl.className = isGuard
         ? 'inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-sky-500/20 border border-sky-400/45 text-[10px] font-extrabold text-sky-200 w-fit'
         : 'inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-amber-500/20 border border-amber-400/45 text-[10px] font-extrabold text-amber-200 w-fit';
       this.switchRoleBtnEl.classList.remove('hidden');
+
+      if (sessionMeta?.roomCode) {
+        this.roomBarEl.classList.remove('hidden');
+        this.roomCodeBadgeEl.textContent = sessionMeta.isPrivate
+          ? `🔒 Phòng: ${sessionMeta.roomCode}`
+          : `🏠 Phòng: ${sessionMeta.roomCode}`;
+      } else {
+        this.roomBarEl.classList.add('hidden');
+      }
+      this.upgradeGuestBtnEl.classList.toggle('hidden', !isGuest);
     } else {
       this.onlineBadgeEl.classList.add('hidden');
+      this.roomBarEl.classList.add('hidden');
+      this.upgradeGuestBtnEl.classList.add('hidden');
       this.switchRoleBtnEl.classList.add('hidden');
     }
 
@@ -447,24 +502,50 @@ export class HUD {
         style="background: radial-gradient(circle at center, rgba(251,191,36,0.04) 40%, rgba(217,119,6,0.58) 100%);"
       ></div>
 
-      <!-- Top-Left: Online Pill + Zone + Money, Backpack/Guard Gear -->
-      <div class="fixed top-4 left-4 flex flex-col gap-2.5 max-w-[295px]">
-        <div id="hud-online-badge" class="hidden"></div>
+      <!-- Top-Left: Online Pill + Room Invite + Zone + Money, Backpack/Guard Gear -->
+      <div class="fixed top-2.5 left-2.5 sm:top-4 sm:left-4 flex flex-col gap-1.5 sm:gap-2.5 max-w-[185px] sm:max-w-[295px]">
+        <div class="flex flex-wrap items-center gap-1.5">
+          <div id="hud-online-badge" class="hidden"></div>
+          <button
+            type="button"
+            id="hud-upgrade-guest-btn"
+            class="hidden pointer-events-auto inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-emerald-500/25 hover:bg-emerald-500/40 border border-emerald-400/60 text-[10px] font-extrabold text-emerald-200 cursor-pointer transition"
+            title="Lưu tiền & nâng cấp của bạn thành tài khoản chính thức"
+          >
+            💾 Lưu TK
+          </button>
+        </div>
+
+        <!-- Room Code + 1-Click Share Invite Link Pill -->
+        <div
+          id="hud-room-bar"
+          class="hidden flex items-center gap-1.5 w-fit bg-[#161224]/88 border border-sky-400/35 rounded-full px-2.5 py-0.5 shadow-lg"
+        >
+          <span id="hud-room-code-badge" class="font-mono text-[10px] font-extrabold text-sky-200">🏠 Phòng: PUB-1</span>
+          <button
+            type="button"
+            id="hud-share-room-btn"
+            class="pointer-events-auto px-2 py-0.5 rounded-full bg-amber-400/25 hover:bg-amber-400/40 border border-amber-300/50 text-[10px] font-extrabold text-amber-100 cursor-pointer transition whitespace-nowrap"
+            title="Copy link mời bạn bè vào đúng phòng này"
+          >
+            📋 Mời bạn
+          </button>
+        </div>
 
         <!-- Zone Card -->
-        <div class="bg-[#161224]/82 border border-white/15 rounded-2xl px-4 py-2.5 shadow-xl">
+        <div class="bg-[#161224]/82 border border-white/15 rounded-2xl px-3 py-1.5 sm:px-4 sm:py-2.5 shadow-xl">
           <div class="flex items-center justify-between gap-2">
             <div class="flex items-center gap-2 min-w-0">
               <span id="hud-zone-dot" class="w-2.5 h-2.5 rounded-full bg-yellow-400 shrink-0 shadow-[0_0_10px_#f7c934]"></span>
-              <span id="hud-zone-name" class="font-bold text-sm tracking-wide text-amber-100 truncate">Rừng Ngô</span>
+              <span id="hud-zone-name" class="font-bold text-xs sm:text-sm tracking-wide text-amber-100 truncate">Rừng Ngô</span>
             </div>
             <span id="hud-safe-pill" class="hidden px-2 py-0.5 text-[10px] font-bold uppercase rounded-full bg-emerald-500/20 text-emerald-300 border border-emerald-400/40 shrink-0">Safe</span>
           </div>
-          <p id="hud-zone-sub" class="text-[11px] text-white/65 mt-0.5 pl-4 truncate">Hái tay trực tiếp • Bắp ngô vàng ($15)</p>
+          <p id="hud-zone-sub" class="hidden sm:block text-[11px] text-white/65 mt-0.5 pl-4 truncate">Hái tay trực tiếp • Bắp ngô vàng ($15)</p>
         </div>
 
         <!-- Money, Backpack & Tools / Guard Patrol Gear Card -->
-        <div class="bg-[#161224]/82 border border-white/15 rounded-2xl px-4 py-3 shadow-xl">
+        <div class="bg-[#161224]/82 border border-white/15 rounded-2xl px-3 py-2 sm:px-4 sm:py-3 shadow-xl">
           <div class="flex items-center justify-between gap-3">
             <div class="flex items-center gap-1.5">
               <span class="inline-flex items-center justify-center w-6 h-6 rounded-lg bg-amber-400/20 text-amber-300 font-bold text-xs border border-amber-300/30">$</span>
@@ -599,49 +680,56 @@ export class HUD {
       </div>
 
       <!-- Top-Right: Dynamic 4x4 Interwoven 2D Minimap + Compact Stats & Controls -->
-      <div class="fixed top-4 right-4 flex flex-col items-end gap-2">
-        <div class="relative bg-[#161224]/85 border border-white/20 rounded-2xl p-2 shadow-2xl">
+      <div class="fixed top-2.5 right-2.5 sm:top-4 sm:right-4 flex flex-col items-end gap-1.5 sm:gap-2">
+        <div class="relative bg-[#161224]/85 border border-white/20 rounded-2xl p-1.5 sm:p-2 shadow-2xl">
           <div class="relative rounded-xl overflow-hidden border border-white/10">
             <canvas
               id="hud-minimap-canvas"
-              style="width: 176px; height: 176px;"
-              class="block"
+              class="block w-[116px] h-[116px] sm:w-[176px] sm:h-[176px]"
             ></canvas>
-            <span class="absolute top-1 left-1/2 -translate-x-1/2 text-[9px] font-extrabold text-amber-200/80 tracking-widest bg-black/45 px-1.5 rounded">BẮC</span>
+            <span class="absolute top-1 left-1/2 -translate-x-1/2 text-[8px] sm:text-[9px] font-extrabold text-amber-200/80 tracking-widest bg-black/45 px-1.5 rounded">BẮC</span>
           </div>
         </div>
 
-        <div class="w-[194px] bg-[#161224]/80 border border-white/15 rounded-xl px-3 py-2 shadow-xl text-[11px] font-mono">
+        <div class="w-[132px] sm:w-[194px] bg-[#161224]/80 border border-white/15 rounded-xl px-2 py-1.5 sm:px-3 sm:py-2 shadow-xl text-[10px] sm:text-[11px] font-mono">
           <div class="flex items-center justify-between gap-2">
             <span class="text-white/60">FPS <strong id="hud-stat-fps" class="text-emerald-400">60</strong></span>
-            <span class="text-white/55">DC <strong id="hud-stat-calls" class="text-amber-300">0</strong></span>
+            <span class="text-white/55 hidden sm:inline">DC <strong id="hud-stat-calls" class="text-amber-300">0</strong></span>
           </div>
-          <div class="flex items-center justify-between gap-2 mt-1">
-            <span id="hud-stat-guards" class="text-sky-300 truncate">6 Tuần tra</span>
-            <span id="hud-stat-pos" class="text-white/70">0, 0</span>
+          <div class="flex items-center justify-between gap-2 mt-0.5 sm:mt-1">
+            <span id="hud-stat-guards" class="text-sky-300 truncate">6 Vàng · 4 Xanh</span>
+            <span id="hud-stat-pos" class="text-white/70 hidden sm:inline">0, 0</span>
           </div>
-          <div class="mt-2 pt-1.5 border-t border-white/10 flex flex-col gap-1.5">
+          <div class="mt-1.5 pt-1.5 border-t border-white/10 flex flex-col gap-1">
             <div
               id="hud-flashlight-badge"
-              class="w-full flex items-center justify-center gap-1 py-1 px-2 rounded-lg bg-amber-400/20 border border-amber-300/40 text-[11px] font-sans font-bold text-amber-200 whitespace-nowrap"
+              class="w-full flex items-center justify-center gap-1 py-0.5 sm:py-1 px-1.5 sm:px-2 rounded-lg bg-amber-400/20 border border-amber-300/40 text-[10px] sm:text-[11px] font-sans font-bold text-amber-200 whitespace-nowrap"
             >
               🔦 Đèn [F]: BẬT 36m
             </div>
             <button
               type="button"
               id="hud-mute-btn"
-              class="pointer-events-auto w-full flex items-center justify-center gap-1.5 py-1 px-2 rounded-lg bg-white/10 hover:bg-white/20 border border-white/15 text-[11px] font-sans font-semibold text-white/90 cursor-pointer transition"
+              class="pointer-events-auto w-full flex items-center justify-center gap-1 py-0.5 sm:py-1 px-2 rounded-lg bg-white/10 hover:bg-white/20 border border-white/15 text-[10px] sm:text-[11px] font-sans font-semibold text-white/90 cursor-pointer transition"
               title="Bật / Tắt âm thanh (Phím M)"
             >
               🔊 Âm thanh [M]
             </button>
             <button
               type="button"
-              id="hud-switch-role-btn"
-              class="hidden pointer-events-auto w-full flex items-center justify-center gap-1.5 py-1 px-2 rounded-lg bg-sky-500/20 hover:bg-sky-500/35 border border-sky-400/40 text-[11px] font-sans font-bold text-sky-200 cursor-pointer transition"
-              title="Quay lại màn hình chọn Phe Online"
+              id="hud-touch-toggle-btn"
+              class="pointer-events-auto w-full flex items-center justify-center gap-1 py-0.5 sm:py-1 px-2 rounded-lg bg-white/8 hover:bg-white/18 border border-white/15 text-[10px] sm:text-[11px] font-sans font-semibold text-white/75 cursor-pointer transition"
+              title="Bật / Tắt phím cảm ứng (Joystick Mobile)"
             >
-              🔄 Đổi Phe
+              📱 Cảm ứng: TẮT
+            </button>
+            <button
+              type="button"
+              id="hud-switch-role-btn"
+              class="hidden pointer-events-auto w-full flex items-center justify-center gap-1 py-0.5 sm:py-1 px-2 rounded-lg bg-sky-500/20 hover:bg-sky-500/35 border border-sky-400/40 text-[10px] sm:text-[11px] font-sans font-bold text-sky-200 cursor-pointer transition"
+              title="Quay lại màn hình chọn Phe & Phòng Online"
+            >
+              🔄 Đổi Phe / Phòng
             </button>
           </div>
         </div>
@@ -665,7 +753,7 @@ export class HUD {
       <div id="hud-crosshair" class="fixed top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 w-1.5 h-1.5 rounded-full bg-white/80 shadow-[0_0_6px_rgba(0,0,0,0.8)] opacity-0 transition-opacity duration-150"></div>
 
       <!-- Bottom-Center: Buyer Prompt / Harvest Prompt + HP & Stamina + Controls -->
-      <div class="fixed bottom-4 left-1/2 -translate-x-1/2 flex flex-col items-center gap-2 w-full max-w-2xl px-4">
+      <div class="fixed bottom-3 sm:bottom-4 left-1/2 -translate-x-1/2 flex flex-col items-center gap-1.5 sm:gap-2 w-[calc(100%-290px)] min-w-[180px] sm:w-full max-w-2xl px-1 sm:px-4">
         <div
           id="hud-shop-prompt"
           class="hidden bg-[#161224]/90 border border-emerald-400/55 rounded-2xl px-4 py-2 shadow-2xl flex items-center justify-between gap-4 min-w-[310px]"
@@ -786,7 +874,7 @@ export class HUD {
           </div>
         </div>
 
-        <div id="hud-controls-bar" class="bg-[#161224]/72 border border-white/10 rounded-full px-4 py-1.5 text-[11px] text-white/80 flex flex-wrap items-center justify-center gap-x-3 gap-y-1 shadow-lg whitespace-nowrap">
+        <div id="hud-controls-bar" class="hidden md:flex bg-[#161224]/72 border border-white/10 rounded-full px-4 py-1.5 text-[11px] text-white/80 flex-wrap items-center justify-center gap-x-3 gap-y-1 shadow-lg whitespace-nowrap">
           <span><kbd class="px-1.5 py-0.5 rounded bg-white/15 text-amber-200 font-semibold">WASD</kbd> Đi</span>
           <span><kbd class="px-1.5 py-0.5 rounded bg-white/15 text-amber-200 font-semibold">Shift</kbd> Chạy</span>
           <span><kbd class="px-1.5 py-0.5 rounded bg-white/15 text-sky-300 font-semibold">Space</kbd> Nhảy rào</span>

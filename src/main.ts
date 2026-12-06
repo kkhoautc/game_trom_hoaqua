@@ -15,6 +15,7 @@ import type { DetectionReason, GuardSensorAlert, RoomRoster } from './types';
 import { AuthOverlay, type OnlineSessionSelection } from './ui/AuthOverlay';
 import { HUD } from './ui/HUD';
 import { ShopModal } from './ui/ShopModal';
+import { TouchControls } from './ui/TouchControls';
 
 const OFFLINE_DEFAULT_ROSTER: RoomRoster = {
   targetGuards: 10,
@@ -56,6 +57,9 @@ function bootstrap(): void {
   let onlineSession: OnlineSessionSelection | null = null;
   let activeGuardProfile: GuardProfile | null = null;
   let currentRoster: RoomRoster | null = OFFLINE_DEFAULT_ROSTER;
+  let currentRoomCode = '';
+  let currentRoomIsPrivate = false;
+  let currentUserIsGuest = false;
   let lastDamageSource = 'Trúng đạn!';
 
   let player!: Player;
@@ -67,8 +71,35 @@ function bootstrap(): void {
   let socketClient!: SocketClient;
   let shopModal!: ShopModal;
   let hud!: HUD;
+  let touchControls!: TouchControls;
   let authOverlay!: AuthOverlay;
   const apiClient = new ApiClient();
+
+  const copyRoomInviteLink = async () => {
+    if (!currentRoomCode) return;
+    const shareUrl = `${window.location.origin}${window.location.pathname}?room=${encodeURIComponent(currentRoomCode)}`;
+    try {
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(shareUrl);
+      } else {
+        const tmp = document.createElement('textarea');
+        tmp.value = shareUrl;
+        tmp.style.position = 'fixed';
+        tmp.style.opacity = '0';
+        document.body.appendChild(tmp);
+        tmp.select();
+        document.execCommand('copy');
+        tmp.remove();
+      }
+      audio.playCashRegister();
+      hud.pushToast(
+        `🔗 Đã copy link mời Phòng ${currentRoomCode}! Gửi ngay cho bạn bè để vào chung.`,
+        'crop'
+      );
+    } catch {
+      hud.pushToast(`🔗 Mã phòng của bạn: ${currentRoomCode} (${shareUrl})`, 'info');
+    }
+  };
 
   const tryOpenShop = () => {
     if (!gameStarted) return;
@@ -123,6 +154,8 @@ function bootstrap(): void {
         shopModal.close();
         gameStarted = false;
         isOnlineConnected = false;
+        currentRoomCode = '';
+        currentRoomIsPrivate = false;
         player.setInputEnabled(false);
         socketClient.leaveRoom();
         remotePlayerManager.clearAll();
@@ -132,10 +165,68 @@ function bootstrap(): void {
         currentRoster = null;
         void authOverlay.refreshAndShowRoleSelect();
       },
+      onShareRoom: () => {
+        void copyRoomInviteLink();
+      },
+      onUpgradeGuest: () => {
+        if (!currentUserIsGuest || !isOnlineConnected) return;
+        if (document.pointerLockElement) {
+          document.exitPointerLock();
+        }
+        shopModal.close();
+        player.setInputEnabled(false);
+        authOverlay.showUpgradeGuest(true);
+      },
+      onToggleTouchControls: () => {
+        const nowOn = touchControls.toggleEnabled();
+        hud.pushToast(
+          nowOn ? '📱 Đã bật phím cảm ứng (Joystick Mobile)' : '⌨️ Đã tắt phím cảm ứng',
+          'info'
+        );
+        return nowOn;
+      },
     },
     audio.isMuted()
   );
   hud.hideStartScreen();
+
+  // 4b. Mobile Multi-Touch Virtual Joystick & Action Buttons
+  touchControls = new TouchControls(hudRoot, {
+    onMove: (right, forward) => {
+      player.setVirtualMove(right, forward);
+    },
+    onSprintChange: (sprinting) => {
+      player.setVirtualSprint(sprinting);
+    },
+    onCameraOrbit: (dx, dy) => {
+      player.addCameraOrbitDelta(dx, dy);
+    },
+    onJump: () => {
+      player.triggerJump();
+    },
+    onFlashlightToggle: () => {
+      player.toggleFlashlight();
+    },
+    onInteractPress: () => {
+      player.setVirtualHarvestHeld(true);
+      player.triggerInteractOrHarvest();
+    },
+    onInteractRelease: () => {
+      player.setVirtualHarvestHeld(false);
+    },
+    onPrimaryAction: () => {
+      player.triggerPrimaryAction();
+    },
+    onOpenShop: () => {
+      tryOpenShop();
+    },
+    onCycleWeapon: () => {
+      if (player.role !== 'thief') return;
+      const next = gameState.equippedWeapon === 'knife' ? 'stick' : 'knife';
+      player.switchWeapon(next);
+    },
+  });
+  hud.setTouchToggleVisual(touchControls.isEnabled());
 
   // 5. Initialize GameState (Thief HP, Stamina, Money, Backpack, Upgrades, Offline localStorage / Online Cloud)
   const gameState = new GameState({
@@ -414,12 +505,31 @@ function bootstrap(): void {
       remotePlayerManager.syncAllPlayers(payload.players, payload.selfSocketId);
 
       shopModal.setSessionContext(payload.role, true, activeGuardProfile);
+      currentRoomCode = payload.roomCode;
+      currentRoomIsPrivate = payload.isPrivate;
+      currentUserIsGuest = Boolean(payload.user.isGuest);
+
       hud.setSessionMode(
         'online',
         payload.role,
         payload.user.username,
-        activeGuardProfile
+        activeGuardProfile,
+        {
+          roomCode: payload.roomCode,
+          isPrivate: payload.isPrivate,
+          isGuest: currentUserIsGuest,
+        }
       );
+
+      // Keep ?room=CODE in the address bar when inside a private room for easy sharing
+      try {
+        const nextUrl = payload.isPrivate
+          ? `${window.location.pathname}?room=${encodeURIComponent(payload.roomCode)}`
+          : window.location.pathname;
+        window.history.replaceState(null, '', nextUrl);
+      } catch {
+        // Ignore history restrictions in sandboxed iframes
+      }
 
       gameStarted = true;
       player.setInputEnabled(true);
@@ -427,14 +537,19 @@ function bootstrap(): void {
       const rosterInfo = currentRoster
         ? `👮 ${currentRoster.humanGuards} Người/${currentRoster.botGuards} Bot · 🥷 ${currentRoster.humanThieves} Người/${currentRoster.botThieves} Bot`
         : `${payload.players.length + 1} Online`;
-      if (payload.role === 'guard') {
+      if (payload.isPrivate) {
         hud.pushToast(
-          `🔦 [${payload.user.username}] Phe Bảo Vệ (${Math.round(player.flashlightRange)}m) · [B] Shop · ${rosterInfo}`,
+          `🔒 Đã vào Phòng Riêng ${payload.roomCode}! Bấm "📋 Mời bạn" góc trên trái để copy link gửi bạn bè.`,
+          'crop'
+        );
+      } else if (payload.role === 'guard') {
+        hud.pushToast(
+          `🔦 [${payload.user.username}] Phòng ${payload.roomCode} • Phe Bảo Vệ · ${rosterInfo}`,
           'info'
         );
       } else {
         hud.pushToast(
-          `🌽 [${payload.user.username}] Phe Ăn Trộm ($${payload.profiles.thief.money}) · ${rosterInfo}`,
+          `🌽 [${payload.user.username}] Phòng ${payload.roomCode} • Phe Ăn Trộm · ${rosterInfo}`,
           'crop'
         );
       }
@@ -671,11 +786,49 @@ function bootstrap(): void {
       audio.unlock();
       onlineSession = session;
       activeGuardProfile = session.profiles.guard;
+      currentUserIsGuest = Boolean(session.user.isGuest);
       player.setCharacterModel(session.characterModel);
       gameStarted = false;
       player.setInputEnabled(false);
-      hud.pushToast('🌐 Đang đồng bộ bản đồ & kết nối phòng chơi Online...', 'info');
-      socketClient.connectAndJoin(session.token, session.role, session.characterModel);
+      hud.pushToast('🌐 Đang đồng bộ bản đồ & vào phòng chơi Online...', 'info');
+      socketClient.connectAndJoin(
+        session.token,
+        session.role,
+        session.characterModel,
+        session.roomOptions
+      );
+    },
+    onGuestUpgraded: async ({ token, user, profiles, inActiveMatch }) => {
+      currentUserIsGuest = false;
+      activeGuardProfile = profiles.guard;
+      if (onlineSession) {
+        onlineSession = { ...onlineSession, token, user, profiles };
+      }
+      if (inActiveMatch && isOnlineConnected) {
+        await socketClient.upgradeActiveSession(token);
+        hud.setSessionMode(
+          'online',
+          player.role,
+          user.username,
+          activeGuardProfile,
+          {
+            roomCode: currentRoomCode,
+            isPrivate: currentRoomIsPrivate,
+            isGuest: false,
+          }
+        );
+        player.setInputEnabled(true);
+        audio.playCashRegister();
+        hud.pushToast(
+          `💾 Đã lưu tài khoản vĩnh viễn "${user.username}" lên Neon PostgreSQL!`,
+          'crop'
+        );
+      }
+    },
+    onCloseUpgradeInMatch: () => {
+      if (gameStarted) {
+        player.setInputEnabled(true);
+      }
     },
   });
 
@@ -713,11 +866,13 @@ function bootstrap(): void {
     playerDogManager,
     socketClient,
     hud,
+    touchControls,
     shopModal,
     apiClient,
     authOverlay,
     getOnlineSession: () => onlineSession,
     getRoster: () => currentRoster,
+    getCurrentRoomCode: () => currentRoomCode,
   };
 
   const stealthInput: PlayerStealthInput = {
@@ -907,6 +1062,12 @@ function bootstrap(): void {
         remoteSnapshots,
         guardSensor,
         currentRoster
+      );
+
+      touchControls.update(
+        telemetry,
+        snapshot,
+        gameStarted && !shopModal.isOpen() && !authOverlay.isOpen()
       );
     }
   });

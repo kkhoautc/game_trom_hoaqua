@@ -170,8 +170,12 @@ export class Player {
   private readonly cameraRayDir = new THREE.Vector3();
   private cameraInitialized = false;
 
-  // Input state
+  // Input state (Keyboard/Mouse + Mobile Touch Virtual Joystick)
   private readonly keys = new Set<string>();
+  private virtualMoveRight = 0;
+  private virtualMoveForward = 0;
+  private virtualSprint = false;
+  private virtualHarvestHeld = false;
   private inputEnabled = true;
   private pointerLocked = false;
   private isDraggingMouse = false;
@@ -540,6 +544,10 @@ export class Player {
     this.inputEnabled = enabled;
     if (!enabled) {
       this.keys.clear();
+      this.virtualMoveRight = 0;
+      this.virtualMoveForward = 0;
+      this.virtualSprint = false;
+      this.virtualHarvestHeld = false;
       this.isDraggingMouse = false;
       this.isLeftMouseDownOnCanvas = false;
       this.cancelHarvest();
@@ -740,10 +748,58 @@ export class Player {
 
   private readonly onWindowBlur = (): void => {
     this.keys.clear();
+    this.virtualMoveRight = 0;
+    this.virtualMoveForward = 0;
+    this.virtualSprint = false;
+    this.virtualHarvestHeld = false;
     this.isDraggingMouse = false;
     this.isLeftMouseDownOnCanvas = false;
     this.cancelHarvest();
   };
+
+  // ---------- Mobile Touch / Virtual Controller Hooks ----------
+
+  public setVirtualMove(right: number, forward: number): void {
+    if (!this.inputEnabled) {
+      this.virtualMoveRight = 0;
+      this.virtualMoveForward = 0;
+      return;
+    }
+    this.virtualMoveRight = Math.max(-1, Math.min(1, right));
+    this.virtualMoveForward = Math.max(-1, Math.min(1, forward));
+  }
+
+  public setVirtualSprint(active: boolean): void {
+    this.virtualSprint = this.inputEnabled && active;
+  }
+
+  public setVirtualHarvestHeld(held: boolean): void {
+    this.virtualHarvestHeld = this.inputEnabled && held;
+  }
+
+  public addCameraOrbitDelta(deltaX: number, deltaY: number): void {
+    if (!this.inputEnabled) return;
+    const sensitivity = 0.0052;
+    this.targetYaw -= deltaX * sensitivity;
+    this.targetPitch = Math.max(
+      this.minPitch,
+      Math.min(this.maxPitch, this.targetPitch + deltaY * sensitivity)
+    );
+  }
+
+  public triggerJump(): void {
+    if (!this.inputEnabled || this.stunTimer > 0) return;
+    this.jumpBufferTimer = 0.14;
+  }
+
+  public triggerInteractOrHarvest(): void {
+    if (!this.inputEnabled || this.role !== 'thief') return;
+    if (this.world.isNearShopArea(this.position.x, this.position.z)) {
+      this.callbacks.onShopInteract?.();
+    } else {
+      this.tryStartHarvest(true);
+    }
+  }
 
   private readonly onContextMenu = (e: MouseEvent): void => {
     e.preventDefault();
@@ -956,7 +1012,7 @@ export class Player {
       this.harvestCooldown = Math.max(0, this.harvestCooldown - dt);
     }
 
-    const eHeld = this.keys.has('KeyE');
+    const eHeld = this.keys.has('KeyE') || this.virtualHarvestHeld;
     const nearest = this.world.getNearestCrop(this.position);
 
     // If holding E while idle next to a crop, seamlessly begin harvesting
@@ -1096,7 +1152,7 @@ export class Player {
         ? 1 + this.guardUpgrades.bootsLevel * 0.08
         : this.gameState.getMoveSpeedMultiplier();
 
-    // 1. Gather directional input (WASD + Arrow keys; locked while Stunned!)
+    // 1. Gather directional input (WASD + Arrow keys + Mobile Virtual Joystick; locked while Stunned!)
     let inputForward = 0;
     let inputRight = 0;
     if (this.stunTimer <= 0) {
@@ -1104,12 +1160,20 @@ export class Player {
       if (this.keys.has('KeyS') || this.keys.has('ArrowDown')) inputForward -= 1;
       if (this.keys.has('KeyD') || this.keys.has('ArrowRight')) inputRight += 1;
       if (this.keys.has('KeyA') || this.keys.has('ArrowLeft')) inputRight -= 1;
+
+      if (Math.abs(this.virtualMoveForward) > 0.02 || Math.abs(this.virtualMoveRight) > 0.02) {
+        inputForward += this.virtualMoveForward;
+        inputRight += this.virtualMoveRight;
+      }
     } else {
       this.jumpBufferTimer = 0;
     }
 
-    const wantsMove = inputForward !== 0 || inputRight !== 0;
-    const shiftHeld = this.keys.has('ShiftLeft') || this.keys.has('ShiftRight');
+    const inputMag = Math.hypot(inputForward, inputRight);
+    const wantsMove = inputMag > 0.05;
+    const analogScale = wantsMove ? Math.min(1, inputMag) : 0;
+    const shiftHeld =
+      this.keys.has('ShiftLeft') || this.keys.has('ShiftRight') || this.virtualSprint;
 
     // 2. Stamina logic (Shift drains stamina while moving; exhaustion latch prevents stutter)
     const canSprint =
@@ -1152,7 +1216,8 @@ export class Player {
     const targetSpeed = wantsMove
       ? (this.isSprinting ? this.sprintSpeed : this.walkSpeed) *
         speedMult *
-        harvestMoveScale
+        harvestMoveScale *
+        Math.max(0.42, analogScale)
       : 0;
 
     // Snappy acceleration / deceleration smoothing

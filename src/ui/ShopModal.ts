@@ -72,7 +72,7 @@ export class ShopModal {
     this.overlay = document.createElement('div');
     this.overlay.id = 'shop-modal-overlay';
     this.overlay.className =
-      'hidden pointer-events-auto fixed inset-0 z-40 flex items-center justify-center bg-black/75 p-4';
+      'hidden pointer-events-auto touch-scroll-y fixed inset-0 z-40 flex items-center justify-center bg-black/75 p-2.5 sm:p-4 overflow-y-auto';
 
     this.overlay.addEventListener('click', (e) => {
       if (e.target === this.overlay) {

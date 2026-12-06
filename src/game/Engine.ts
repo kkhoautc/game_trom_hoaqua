@@ -44,9 +44,20 @@ export class Engine {
     this.camera = new THREE.PerspectiveCamera(58, width / height, 0.2, 58);
     this.camera.position.set(0, 6, 30);
 
-    // 3. Renderer tuned for 70-144+ FPS: pixelRatio capped at 1, hardware PCF shadows, no stencil overhead
+    const isMobile =
+      (typeof window !== 'undefined' &&
+        (window.matchMedia?.('(pointer: coarse)').matches ||
+          navigator.maxTouchPoints > 0)) ||
+      false;
+
+    if (isMobile) {
+      this.currentPixelRatio = 0.9;
+      this.shadowUpdateStride = 3;
+    }
+
+    // 3. Renderer tuned for 70-144+ FPS desktop & smooth 60 FPS mobile
     this.renderer = new THREE.WebGLRenderer({
-      antialias: true,
+      antialias: !isMobile,
       stencil: false,
       powerPreference: 'high-performance',
     });
