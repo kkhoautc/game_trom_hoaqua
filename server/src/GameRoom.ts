@@ -347,6 +347,84 @@ export class GameRoom {
           victim.socket.emit('bot:alert', { botId, reason });
         }
       },
+      onBotThiefMeleeHumanGuard: (botId, botName, targetSocketId, weapon) => {
+        const target = this.players.get(targetSocketId);
+        if (!target || target.role !== 'guard') return;
+        const now = Date.now();
+        if (now < target.stunnedUntil) return;
+        const durationSec = 3.0;
+        target.stunnedUntil = Math.max(target.stunnedUntil, now + durationSec * 1000);
+        target.state.isStunned = true;
+        target.socket.emit('pvp:stunned', {
+          targetSocketId: target.socketId,
+          targetName: target.username,
+          attackerSocketId: botId,
+          attackerName: botName,
+          durationSec,
+          weapon,
+        });
+      },
+      onBotThiefMeleeHumanDog: (botId, botName, ownerSocketId, weapon) => {
+        const target = this.players.get(ownerSocketId);
+        if (!target || target.role !== 'guard' || !target.guardProfile.upgrades.hasDog || !target.dogState) {
+          return;
+        }
+        const now = Date.now();
+        if (now < target.dogStunnedUntil) return;
+        const dogStats = getGuardDogStats(target.guardProfile.upgrades.dogLevel);
+        const stunSec = dogStats.stunDurationSec;
+        target.dogStunnedUntil = Math.max(target.dogStunnedUntil, now + stunSec * 1000);
+        target.dogState.state = 'STUNNED';
+        target.dogState.stunRemaining = stunSec;
+        target.socket.emit('dog:stunned', {
+          ownerSocketId: target.socketId,
+          ownerName: target.username,
+          attackerSocketId: botId,
+          attackerName: botName,
+          durationSec: stunSec,
+          weapon,
+        });
+      },
+      onBotThiefUseGadget: (botId, botName, modelFile, gadget, x, z, dirX, dirZ) => {
+        const now = Date.now();
+        const len = Math.hypot(dirX, dirZ) || 1;
+        const fx = dirX / len;
+        const fz = dirZ / len;
+        if (gadget === 'bait') {
+          this.baits.push({
+            id: `bait_${this.tacticalSeq++}`,
+            ownerSocketId: botId,
+            x: Math.max(-75, Math.min(75, x + fx * 4.8)),
+            z: Math.max(-75, Math.min(75, z + fz * 4.8)),
+            expiresAt: now + 4500,
+          });
+        } else if (gadget === 'smoke') {
+          this.smokes.push({
+            id: `smoke_${this.tacticalSeq++}`,
+            ownerSocketId: botId,
+            x: Math.max(-75, Math.min(75, x + fx * 1.4)),
+            z: Math.max(-75, Math.min(75, z + fz * 1.4)),
+            radius: 6.5,
+            expiresAt: now + 6500,
+          });
+        } else if (gadget === 'clone') {
+          this.clones.push({
+            id: `clone_${this.tacticalSeq++}`,
+            ownerSocketId: botId,
+            ownerName: botName,
+            modelFile,
+            x: Math.max(-75, Math.min(75, x + fx * 0.7)),
+            y: 0,
+            z: Math.max(-75, Math.min(75, z + fz * 0.7)),
+            yaw: Math.atan2(fx, fz),
+            isJumping: false,
+            jumpElapsed: 0,
+            jumpCooldown: 0,
+            expiresAt: now + 7000,
+          });
+        }
+        this.io.to(this.socketRoomName).emit('room:tactical', this.getTacticalSnapshot(now));
+      },
     });
 
     console.log(
@@ -470,6 +548,14 @@ export class GameRoom {
         hp: p.state.hp,
         isStunned: now < p.stunnedUntil,
         respawnShieldActive: now < p.respawnShieldUntil,
+        dog:
+          p.role === 'guard' && p.guardProfile.upgrades.hasDog && p.dogState
+            ? {
+                x: p.dogState.x,
+                z: p.dogState.z,
+                isStunned: now < p.dogStunnedUntil,
+              }
+            : undefined,
       });
     }
     return views;

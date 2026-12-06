@@ -63,6 +63,13 @@ interface OnlineThiefBotView {
   modelFile: string;
   rig: HumanoidRig;
   gltf: LoadedCharacterInstance | null;
+  weaponMount: THREE.Group;
+  weaponKnife: THREE.Mesh;
+  weaponStick: THREE.Mesh;
+  slashArcMesh: THREE.Mesh;
+  slashArcMat: THREE.MeshBasicMaterial;
+  slashTimer: number;
+  wasAttacking: boolean;
   nametag: THREE.Sprite;
   beamMesh: THREE.Mesh;
   beamMat: THREE.MeshBasicMaterial;
@@ -382,6 +389,31 @@ export class OnlineBotManager {
     beamMesh.visible = data.isFlashlightOn;
     rig.group.add(beamMesh);
 
+    const weaponMount = new THREE.Group();
+    weaponMount.position.set(-0.34, 1.06, 0.3);
+    const props = ProceduralAssets.createGltfWeaponProps();
+    props.knife.visible = (data.equippedWeapon ?? 'knife') === 'knife';
+    props.stick.visible = data.equippedWeapon === 'stick';
+    props.gun.visible = false;
+    props.flashlight.visible = false;
+    weaponMount.add(props.knife, props.stick);
+    rig.group.add(weaponMount);
+
+    const slashGeo = new THREE.RingGeometry(0.9, 1.45, 10, 1, Math.PI * 0.08, Math.PI * 0.84);
+    slashGeo.rotateX(Math.PI / 2);
+    const slashArcMat = new THREE.MeshBasicMaterial({
+      color: 0xfff0a8,
+      transparent: true,
+      opacity: 0,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending,
+    });
+    const slashArcMesh = new THREE.Mesh(slashGeo, slashArcMat);
+    slashArcMesh.position.set(0, 1.05, 0.15);
+    slashArcMesh.visible = false;
+    rig.group.add(slashArcMesh);
+
     const pos = new THREE.Vector3(data.x, data.y, data.z);
     rig.group.position.copy(pos);
     rig.group.rotation.y = data.yaw;
@@ -393,6 +425,13 @@ export class OnlineBotManager {
       modelFile: data.modelFile,
       rig,
       gltf: null,
+      weaponMount,
+      weaponKnife: props.knife,
+      weaponStick: props.stick,
+      slashArcMesh,
+      slashArcMat,
+      slashTimer: 0,
+      wasAttacking: false,
       nametag,
       beamMesh,
       beamMat,
@@ -445,6 +484,8 @@ export class OnlineBotManager {
     (tb.nametag.material as THREE.SpriteMaterial).map?.dispose();
     (tb.nametag.material as THREE.SpriteMaterial).dispose();
     tb.beamMat.dispose();
+    tb.slashArcMesh.geometry.dispose();
+    tb.slashArcMat.dispose();
     this.rootGroup.remove(tb.rig.group);
     this.thiefBots.delete(id);
   }
@@ -657,8 +698,31 @@ export class OnlineBotManager {
         considerLight(dSq, tb.currentPos.x, tb.currentPos.y, tb.currentPos.z, tb.currentYaw, 0xffeac2, 30);
       }
 
+      // Sync Bot Thief's equipped Knife / Stick + melee swing animation & crescent slash arc!
+      const isStick = tb.data.equippedWeapon === 'stick';
+      tb.weaponKnife.visible = !isStick;
+      tb.weaponStick.visible = isStick;
+      const attackingNow = Boolean(tb.data.isAttacking);
+      if (attackingNow && !tb.wasAttacking) {
+        tb.slashTimer = 0.28;
+        tb.gltf?.animator.playOneShot('attack', 0.34);
+      }
+      tb.wasAttacking = attackingNow;
+      if (tb.slashTimer > 0) {
+        tb.slashTimer = Math.max(0, tb.slashTimer - dt);
+        const p = 1 - tb.slashTimer / 0.28;
+        tb.slashArcMesh.visible = vis;
+        tb.slashArcMesh.scale.setScalar(isStick ? 1.38 : 1.0);
+        tb.slashArcMesh.rotation.y = 0.45 - p * 1.05;
+        tb.slashArcMat.color.setHex(isStick ? 0xa7f3d0 : 0xfff0a8);
+        tb.slashArcMat.opacity = Math.max(0, (1 - p) * 0.85);
+      } else if (tb.slashArcMesh.visible) {
+        tb.slashArcMesh.visible = false;
+        tb.slashArcMat.opacity = 0;
+      }
+
       if (vis && tb.gltf) {
-        const spd = tb.data.isMoving ? (tb.data.isSprinting ? 9.4 : 5.8) : 0;
+        const spd = tb.data.isMoving ? (tb.data.isSprinting ? 10.6 : 6.2) : 0;
         tb.gltf.animator.update(dt, {
           speed: spd,
           isSprinting: tb.data.isSprinting,

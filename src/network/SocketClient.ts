@@ -112,6 +112,8 @@ export interface SerializedThiefBot {
   isHiddenInBush: boolean;
   isHarvesting: boolean;
   harvestNoiseRadius: number;
+  equippedWeapon?: 'knife' | 'stick';
+  isAttacking?: boolean;
   hp: number;
   maxHp: number;
 }

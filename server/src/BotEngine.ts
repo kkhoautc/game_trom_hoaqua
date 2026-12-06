@@ -84,6 +84,8 @@ export interface SerializedThiefBot {
   isHiddenInBush: boolean;
   isHarvesting: boolean;
   harvestNoiseRadius: number;
+  equippedWeapon: 'knife' | 'stick';
+  isAttacking: boolean;
   hp: number;
   maxHp: number;
 }
@@ -112,6 +114,11 @@ export interface HumanActorView {
   hp: number;
   isStunned: boolean;
   respawnShieldActive: boolean;
+  dog?: {
+    x: number;
+    z: number;
+    isStunned: boolean;
+  };
 }
 
 export interface BotEngineCallbacks {
@@ -126,6 +133,28 @@ export interface BotEngineCallbacks {
   onBotWolfBark: (x: number, z: number, inBush: boolean) => void;
   onBotWolfBiteHuman: (wolfId: string, targetSocketId: string, rawDamage: number) => void;
   onBotGuardAlertHuman: (botId: string, targetSocketId: string, reason: string) => void;
+  onBotThiefMeleeHumanGuard?: (
+    botId: string,
+    botName: string,
+    targetSocketId: string,
+    weapon: 'knife' | 'stick'
+  ) => void;
+  onBotThiefMeleeHumanDog?: (
+    botId: string,
+    botName: string,
+    ownerSocketId: string,
+    weapon: 'knife' | 'stick'
+  ) => void;
+  onBotThiefUseGadget?: (
+    botId: string,
+    botName: string,
+    modelFile: string,
+    gadget: 'bait' | 'smoke' | 'clone',
+    x: number,
+    z: number,
+    dirX: number,
+    dirZ: number
+  ) => void;
 }
 
 interface TerritoryBounds {
@@ -213,8 +242,23 @@ interface ThiefBot {
 
   fleeBushX: number;
   fleeBushZ: number;
+  fleeIsBushTarget: boolean;
   fleeSafeTimer: number;
+  fleeReplanTimer: number;
   respawnTimer: number;
+
+  // Smart Pro Thief Bot stats: Shift-Sprint stamina + Melee Weapon + Tactical Skills!
+  stamina: number;
+  maxStamina: number;
+  isExhausted: boolean;
+  equippedWeapon: 'knife' | 'stick';
+  attackCooldown: number;
+  attackAnimTimer: number;
+  baitCooldown: number;
+  smokeCooldown: number;
+  cloneCooldown: number;
+  skillGlobalCooldown: number;
+  jukeSign: number;
 
   isMoving: boolean;
   isSprinting: boolean;
@@ -484,8 +528,21 @@ export class BotEngine {
       harvestTimer: 0,
       fleeBushX: 0,
       fleeBushZ: 0,
+      fleeIsBushTarget: false,
       fleeSafeTimer: 0,
+      fleeReplanTimer: 0,
       respawnTimer: 0,
+      stamina: 100,
+      maxStamina: 100,
+      isExhausted: false,
+      equippedWeapon: slotNumber % 2 === 0 ? 'stick' : 'knife',
+      attackCooldown: 0,
+      attackAnimTimer: 0,
+      baitCooldown: 1 + Math.random() * 2,
+      smokeCooldown: 1 + Math.random() * 2,
+      cloneCooldown: 2 + Math.random() * 3,
+      skillGlobalCooldown: 0,
+      jukeSign: Math.random() > 0.5 ? 1 : -1,
       isMoving: false,
       isSprinting: false,
       isJumping: false,
@@ -709,8 +766,11 @@ export class BotEngine {
       };
     }
 
-    // Survived -> immediately flee toward best hiding bush away from attacker!
-    this.triggerThiefBotFlee(tb, attackerX, attackerZ);
+    // Survived -> immediately react & Shift-sprint away (never crouch still if a Wolf is near!)
+    const wolfNearby = Array.from(this.wolfBots.values()).some(
+      (w) => w.state !== 'STUNNED' && Math.hypot(w.x - tb.x, w.z - tb.z) < 17
+    );
+    this.triggerThiefBotFlee(tb, attackerX, attackerZ, wolfNearby);
 
     return {
       hit: true,
@@ -882,74 +942,381 @@ export class BotEngine {
     }
   }
 
-  private triggerThiefBotFlee(tb: ThiefBot, threatX: number, threatZ: number): void {
+  private pickOpenEscapePoint(
+    tb: ThiefBot,
+    threatX: number,
+    threatZ: number,
+    preferSafeZone: boolean
+  ): { x: number; z: number } {
+    const safeDist = Math.hypot(
+      this.world.safeZoneCenter.x - tb.x,
+      this.world.safeZoneCenter.z - tb.z
+    );
+    const threatToSafe = Math.hypot(
+      this.world.safeZoneCenter.x - threatX,
+      this.world.safeZoneCenter.z - threatZ
+    );
+    if (preferSafeZone && safeDist <= 38 && safeDist < threatToSafe + 6) {
+      return { x: this.world.safeZoneCenter.x, z: this.world.safeZoneCenter.z };
+    }
+
+    const dx = tb.x - threatX;
+    const dz = tb.z - threatZ;
+    const baseAngle = Math.hypot(dx, dz) > 0.1 ? Math.atan2(dz, dx) : Math.random() * Math.PI * 2;
+    const jukeAngle = baseAngle + tb.jukeSign * (0.35 + Math.random() * 0.35);
+    const escapeDist = 28 + Math.random() * 10;
+    let ex = tb.x + Math.cos(jukeAngle) * escapeDist;
+    let ez = tb.z + Math.sin(jukeAngle) * escapeDist;
+
+    // If pushed toward map edge, steer cleanly along the inner perimeter instead of getting cornered!
+    if (Math.abs(ex) > 70 || Math.abs(ez) > 70) {
+      const toCenter = Math.atan2(-tb.z, -tb.x) + tb.jukeSign * 0.55;
+      ex = tb.x + Math.cos(toCenter) * 28;
+      ez = tb.z + Math.sin(toCenter) * 28;
+    }
+
+    return {
+      x: Math.max(-71, Math.min(71, ex)),
+      z: Math.max(-71, Math.min(71, ez)),
+    };
+  }
+
+  private triggerThiefBotFlee(
+    tb: ThiefBot,
+    threatX: number,
+    threatZ: number,
+    wolfNearby = false
+  ): void {
     tb.fsmState = 'FLEE_HIDE';
     tb.isHarvesting = false;
     tb.isFlashlightOn = false;
     tb.fleeSafeTimer = 0;
+    tb.fleeReplanTimer = 1.6;
+    if (Math.random() < 0.45) tb.jukeSign *= -1;
+
+    // Anti-Bush-Suicide rule: NEVER hide in a bush when a Wolf is nearby (Wolves sniff straight through bushes!)
+    if (wolfNearby) {
+      const pt = this.pickOpenEscapePoint(tb, threatX, threatZ, true);
+      tb.fleeBushX = pt.x;
+      tb.fleeBushZ = pt.z;
+      tb.fleeIsBushTarget = false;
+      return;
+    }
+
+    // Only a Guard is chasing (no Wolf nearby): prefer Safe Zone if carrying loot & close, else far hiding bush
+    const totalItems = tb.inventory.corn + tb.inventory.sugarcane + tb.inventory.durian;
+    if (totalItems >= 2) {
+      const safeDist = Math.hypot(
+        this.world.safeZoneCenter.x - tb.x,
+        this.world.safeZoneCenter.z - tb.z
+      );
+      if (safeDist <= 34) {
+        tb.fleeBushX = this.world.safeZoneCenter.x;
+        tb.fleeBushZ = this.world.safeZoneCenter.z;
+        tb.fleeIsBushTarget = false;
+        return;
+      }
+    }
 
     const bush = this.world.findBestHidingBush(tb.x, tb.z, threatX, threatZ);
-    if (bush) {
+    if (bush && Math.hypot(bush.x - threatX, bush.z - threatZ) >= 14.0) {
       tb.fleeBushX = bush.x;
       tb.fleeBushZ = bush.z;
+      tb.fleeIsBushTarget = true;
     } else {
-      const dx = tb.x - threatX;
-      const dz = tb.z - threatZ;
-      const len = Math.hypot(dx, dz) || 1;
-      tb.fleeBushX = Math.max(-72, Math.min(72, tb.x + (dx / len) * 26));
-      tb.fleeBushZ = Math.max(-72, Math.min(72, tb.z + (dz / len) * 26));
+      const pt = this.pickOpenEscapePoint(tb, threatX, threatZ, true);
+      tb.fleeBushX = pt.x;
+      tb.fleeBushZ = pt.z;
+      tb.fleeIsBushTarget = false;
     }
   }
 
-  private findNearestGuardThreat(
+  private scanThiefBotThreats(
     x: number,
     z: number,
     humans: HumanActorView[]
-  ): { dist: number; x: number; z: number; isWolf: boolean; isFlashlightNear: boolean } {
-    let bestDist = Infinity;
-    let tx = 0;
-    let tz = 0;
-    let isWolf = false;
+  ): {
+    dist: number;
+    x: number;
+    z: number;
+    isWolf: boolean;
+    isFlashlightNear: boolean;
+    wolfDist: number;
+    wolfX: number;
+    wolfZ: number;
+    wolfBotId: string | null;
+    wolfOwnerSocketId: string | null;
+    guardDist: number;
+    guardX: number;
+    guardZ: number;
+    guardBotId: string | null;
+    guardSocketId: string | null;
+  } {
+    let wolfDist = Infinity;
+    let wolfX = 0;
+    let wolfZ = 0;
+    let wolfBotId: string | null = null;
+    let wolfOwnerSocketId: string | null = null;
+
+    let guardDist = Infinity;
+    let guardX = 0;
+    let guardZ = 0;
+    let guardBotId: string | null = null;
+    let guardSocketId: string | null = null;
+
     let isFlashlightNear = false;
 
+    // 1. Human Guards AND their owned Wolves (Wolf.gltf)!
     for (const h of humans) {
-      if (h.role !== 'guard' || h.isStunned) continue;
-      const d = Math.hypot(h.x - x, h.z - z);
-      if (h.isFlashlightOn && d < Math.min(34, h.flashlightRange)) {
-        isFlashlightNear = true;
+      if (h.role !== 'guard') continue;
+      if (!h.isStunned) {
+        const d = Math.hypot(h.x - x, h.z - z);
+        if (h.isFlashlightOn && d < Math.min(34, h.flashlightRange)) {
+          isFlashlightNear = true;
+        }
+        if (d < guardDist) {
+          guardDist = d;
+          guardX = h.x;
+          guardZ = h.z;
+          guardBotId = null;
+          guardSocketId = h.socketId;
+        }
       }
-      if (d < bestDist) {
-        bestDist = d;
-        tx = h.x;
-        tz = h.z;
-        isWolf = false;
+      if (h.dog && !h.dog.isStunned) {
+        const wd = Math.hypot(h.dog.x - x, h.dog.z - z);
+        if (wd < wolfDist) {
+          wolfDist = wd;
+          wolfX = h.dog.x;
+          wolfZ = h.dog.z;
+          wolfBotId = null;
+          wolfOwnerSocketId = h.socketId;
+        }
       }
     }
 
+    // 2. Bot Cow Guards
     for (const g of this.guardBots.values()) {
       if (g.state === 'STUNNED') continue;
       const d = Math.hypot(g.x - x, g.z - z);
       if (d < 22) isFlashlightNear = true;
-      if (d < bestDist) {
-        bestDist = d;
-        tx = g.x;
-        tz = g.z;
-        isWolf = false;
+      if (d < guardDist) {
+        guardDist = d;
+        guardX = g.x;
+        guardZ = g.z;
+        guardBotId = g.id;
+        guardSocketId = null;
       }
     }
 
+    // 3. Bot Wolves (Wolf.gltf)
     for (const w of this.wolfBots.values()) {
       if (w.state === 'STUNNED') continue;
       const d = Math.hypot(w.x - x, w.z - z);
-      if (d < bestDist) {
-        bestDist = d;
-        tx = w.x;
-        tz = w.z;
-        isWolf = true;
+      if (d < wolfDist) {
+        wolfDist = d;
+        wolfX = w.x;
+        wolfZ = w.z;
+        wolfBotId = w.id;
+        wolfOwnerSocketId = null;
       }
     }
 
-    return { dist: bestDist, x: tx, z: tz, isWolf, isFlashlightNear };
+    const isWolf = wolfDist <= guardDist;
+    return {
+      dist: isWolf ? wolfDist : guardDist,
+      x: isWolf ? wolfX : guardX,
+      z: isWolf ? wolfZ : guardZ,
+      isWolf,
+      isFlashlightNear,
+      wolfDist,
+      wolfX,
+      wolfZ,
+      wolfBotId,
+      wolfOwnerSocketId,
+      guardDist,
+      guardX,
+      guardZ,
+      guardBotId,
+      guardSocketId,
+    };
+  }
+
+  private updateBotSprintStamina(
+    tb: ThiefBot,
+    wantsSprint: boolean,
+    isMoving: boolean,
+    dt: number
+  ): boolean {
+    if (wantsSprint && isMoving && !tb.isExhausted && tb.stamina > 0) {
+      tb.stamina = Math.max(0, tb.stamina - 28 * dt);
+      if (tb.stamina <= 0) {
+        tb.isExhausted = true;
+      }
+      return true;
+    }
+    const regen = isMoving ? 18 : 28;
+    tb.stamina = Math.min(tb.maxStamina, tb.stamina + regen * dt);
+    if (tb.isExhausted && tb.stamina >= 25) {
+      tb.isExhausted = false;
+    }
+    return false;
+  }
+
+  private tryBotThiefMelee(
+    tb: ThiefBot,
+    threat: ReturnType<BotEngine['scanThiefBotThreats']>
+  ): boolean {
+    if (tb.attackCooldown > 0) return false;
+    const meleeRange = tb.equippedWeapon === 'stick' ? 4.7 : 3.8;
+    const wolfStunSec = tb.equippedWeapon === 'stick' ? 4.5 : 3.5;
+
+    // Priority 1: Fight back and STUN Wolves rushing within melee range!
+    if (threat.wolfDist <= meleeRange) {
+      tb.yaw = Math.atan2(threat.wolfX - tb.x, threat.wolfZ - tb.z);
+      tb.attackCooldown = 0.95;
+      tb.attackAnimTimer = 0.34;
+      tb.isHarvesting = false;
+
+      if (threat.wolfBotId) {
+        const w = this.wolfBots.get(threat.wolfBotId);
+        if (w) {
+          w.state = 'STUNNED';
+          w.stunTimer = Math.max(w.stunTimer, wolfStunSec);
+          w.isJumping = false;
+          w.y = 0;
+        }
+      } else if (threat.wolfOwnerSocketId) {
+        this.callbacks.onBotThiefMeleeHumanDog?.(
+          tb.id,
+          tb.name,
+          threat.wolfOwnerSocketId,
+          tb.equippedWeapon
+        );
+      }
+
+      // Immediately Shift-sprint away after stunning the Wolf!
+      this.triggerThiefBotFlee(tb, threat.wolfX, threat.wolfZ, true);
+      return true;
+    }
+
+    // Priority 2: Stun close Guard (Cow Guard or Human Guard) when cornered!
+    if (threat.guardDist <= Math.min(3.8, meleeRange)) {
+      tb.yaw = Math.atan2(threat.guardX - tb.x, threat.guardZ - tb.z);
+      tb.attackCooldown = 1.0;
+      tb.attackAnimTimer = 0.34;
+      tb.isHarvesting = false;
+
+      if (threat.guardBotId) {
+        const g = this.guardBots.get(threat.guardBotId);
+        if (g) {
+          g.state = 'STUNNED';
+          g.stunTimer = Math.max(g.stunTimer, 5.0);
+          g.isJumping = false;
+          g.y = 0;
+        }
+      } else if (threat.guardSocketId) {
+        this.callbacks.onBotThiefMeleeHumanGuard?.(
+          tb.id,
+          tb.name,
+          threat.guardSocketId,
+          tb.equippedWeapon
+        );
+      }
+
+      this.triggerThiefBotFlee(tb, threat.guardX, threat.guardZ, threat.wolfDist < 17);
+      return true;
+    }
+
+    return false;
+  }
+
+  private tryBotThiefUseSkill(
+    tb: ThiefBot,
+    threat: ReturnType<BotEngine['scanThiefBotThreats']>,
+    inSafe: boolean
+  ): void {
+    if (inSafe || tb.skillGlobalCooldown > 0 || !this.callbacks.onBotThiefUseGadget) return;
+
+    // 1. 🥩 Meat Bait [Z] whenever a Wolf is actively chasing within 4.0m..16.5m!
+    if (threat.wolfDist <= 16.5 && threat.wolfDist >= 3.2 && tb.baitCooldown <= 0) {
+      const toWolfX = threat.wolfX - tb.x;
+      const toWolfZ = threat.wolfZ - tb.z;
+      const len = Math.hypot(toWolfX, toWolfZ) || 1;
+      // Throw Meat Bait sideways in front of the Wolf so the Wolf turns away from our escape path!
+      const nx = toWolfX / len;
+      const nz = toWolfZ / len;
+      const sideX = -nz * tb.jukeSign;
+      const sideZ = nx * tb.jukeSign;
+      const dirX = nx * 0.55 + sideX * 0.85;
+      const dirZ = nz * 0.55 + sideZ * 0.85;
+
+      tb.baitCooldown = 16.0;
+      tb.skillGlobalCooldown = 2.6;
+      this.callbacks.onBotThiefUseGadget(
+        tb.id,
+        tb.name,
+        tb.modelFile,
+        'bait',
+        tb.x,
+        tb.z,
+        dirX,
+        dirZ
+      );
+      this.triggerThiefBotFlee(tb, threat.wolfX, threat.wolfZ, true);
+      return;
+    }
+
+    // 2. 💨 Smoke Bomb [X] when a Guard is aiming/shooting within 17m (or Bot Thief took damage!)
+    if (
+      threat.guardDist <= 17.5 &&
+      (threat.guardDist <= 13.5 || tb.hp < 95) &&
+      tb.smokeCooldown <= 0
+    ) {
+      const awayX = tb.x - threat.guardX;
+      const awayZ = tb.z - threat.guardZ;
+      tb.smokeCooldown = 20.0;
+      tb.skillGlobalCooldown = 2.8;
+      this.callbacks.onBotThiefUseGadget(
+        tb.id,
+        tb.name,
+        tb.modelFile,
+        'smoke',
+        tb.x,
+        tb.z,
+        awayX,
+        awayZ
+      );
+      return;
+    }
+
+    // 3. 🪞 Decoy Clone [C] to juke Guards & Wolves in opposite directions!
+    if ((threat.guardDist <= 15.5 || threat.wolfDist <= 14.5) && tb.cloneCooldown <= 0) {
+      const awayX = tb.x - threat.x;
+      const awayZ = tb.z - threat.z;
+      const baseAng = Math.hypot(awayX, awayZ) > 0.1 ? Math.atan2(awayZ, awayX) : tb.yaw;
+      const cloneAng = baseAng + tb.jukeSign * 0.95; // Clone sprints ~55° one way
+      const realAng = baseAng - tb.jukeSign * 0.95; // Real Bot Thief cuts ~55° opposite way!
+
+      tb.cloneCooldown = 24.0;
+      tb.skillGlobalCooldown = 3.0;
+      this.callbacks.onBotThiefUseGadget(
+        tb.id,
+        tb.name,
+        tb.modelFile,
+        'clone',
+        tb.x,
+        tb.z,
+        Math.cos(cloneAng),
+        Math.sin(cloneAng)
+      );
+
+      tb.fsmState = 'FLEE_HIDE';
+      tb.fleeIsBushTarget = false;
+      tb.fleeSafeTimer = 0;
+      tb.fleeReplanTimer = 2.0;
+      tb.fleeBushX = Math.max(-71, Math.min(71, tb.x + Math.cos(realAng) * 30));
+      tb.fleeBushZ = Math.max(-71, Math.min(71, tb.z + Math.sin(realAng) * 30));
+    }
   }
 
   private stepThiefBots(dt: number, humans: HumanActorView[]): void {
@@ -962,11 +1329,33 @@ export class BotEngine {
           tb.y = 0;
           tb.z = spawn.z;
           tb.hp = tb.maxHp;
+          tb.stamina = tb.maxStamina;
+          tb.isExhausted = false;
+          tb.attackCooldown = 0;
+          tb.attackAnimTimer = 0;
           tb.fsmState = 'SEEK_CROP';
           tb.sellTargetCount = 3 + Math.floor(Math.random() * 3);
           this.pickCropTarget(tb);
         }
         continue;
+      }
+
+      if (tb.attackCooldown > 0) tb.attackCooldown = Math.max(0, tb.attackCooldown - dt);
+      if (tb.attackAnimTimer > 0) tb.attackAnimTimer = Math.max(0, tb.attackAnimTimer - dt);
+      if (tb.baitCooldown > 0) tb.baitCooldown = Math.max(0, tb.baitCooldown - dt);
+      if (tb.smokeCooldown > 0) tb.smokeCooldown = Math.max(0, tb.smokeCooldown - dt);
+      if (tb.cloneCooldown > 0) tb.cloneCooldown = Math.max(0, tb.cloneCooldown - dt);
+      if (tb.skillGlobalCooldown > 0) {
+        tb.skillGlobalCooldown = Math.max(0, tb.skillGlobalCooldown - dt);
+      }
+
+      const threat = this.scanThiefBotThreats(tb.x, tb.z, humans);
+      const inSafe = this.world.isInSafeZone(tb.x, tb.z);
+
+      // Even if rooted by a Bear Trap, a smart Bot Thief can STILL swing at a Wolf/Guard or pop Smoke/Bait!
+      if (!inSafe) {
+        this.tryBotThiefMelee(tb, threat);
+        this.tryBotThiefUseSkill(tb, threat, inSafe);
       }
 
       if (tb.rootTimer > 0) {
@@ -976,13 +1365,16 @@ export class BotEngine {
         tb.isHarvesting = false;
         tb.y = 0;
         tb.isJumping = false;
+        this.updateBotSprintStamina(tb, false, false, dt);
         continue;
       }
 
-      const threat = this.findNearestGuardThreat(tb.x, tb.z, humans);
-      const inSafe = this.world.isInSafeZone(tb.x, tb.z);
+      // Passive Safe Zone healing just like Human Thief!
+      if (inSafe && tb.hp < tb.maxHp) {
+        tb.hp = Math.min(tb.maxHp, tb.hp + 12 * dt);
+      }
 
-      // Flashlight smart toggle: turns OFF whenever a Guard beam or Guard approaches!
+      // Flashlight smart toggle: turns OFF whenever a Guard beam or threat approaches!
       if (tb.fsmState === 'FLEE_HIDE' || threat.isFlashlightNear || threat.dist < 22) {
         tb.isFlashlightOn = false;
       } else {
@@ -993,9 +1385,11 @@ export class BotEngine {
         }
       }
 
-      // Immediate danger reaction -> FLEE_HIDE
-      if (tb.fsmState !== 'FLEE_HIDE' && !inSafe && threat.dist < (threat.isWolf ? 11.5 : 13.5)) {
-        this.triggerThiefBotFlee(tb, threat.x, threat.z);
+      const wolfNearby = threat.wolfDist < 17.5;
+
+      // Danger reaction: evade with Shift-sprint & skills (NEVER freeze in a bush if a Wolf is near!)
+      if (tb.fsmState !== 'FLEE_HIDE' && !inSafe && (threat.wolfDist < 13.5 || threat.guardDist < 14.0)) {
+        this.triggerThiefBotFlee(tb, threat.x, threat.z, wolfNearby);
       }
 
       tb.isMoving = false;
@@ -1007,29 +1401,41 @@ export class BotEngine {
           if (!tb.targetCropId || this.callbacks.isCropHarvested(tb.targetCropId)) {
             this.pickCropTarget(tb);
           }
-          if (!tb.targetCropId) break;
+          if (!tb.targetCropId) {
+            this.updateBotSprintStamina(tb, false, false, dt);
+            break;
+          }
+
+          const rawDist = Math.hypot(tb.targetCropX - tb.x, tb.targetCropZ - tb.z);
+          // Smart Shift-Sprint bursts across open corridors while keeping >= 38% stamina reserve!
+          const wantsSprint = rawDist > 11.0 && tb.stamina > (tb.isSprinting ? 38 : 62);
+          const sprinting = this.updateBotSprintStamina(tb, wantsSprint, true, dt);
+          const speed = sprinting ? 10.6 : 6.2;
 
           const dist = this.moveWithFenceVault(
             tb,
             tb.targetCropX,
             tb.targetCropZ,
-            5.8,
+            speed,
             dt,
             0.45,
-            1.7,
+            1.75,
             0.45,
             false
           );
           tb.isMoving = true;
+          tb.isSprinting = sprinting;
           if (dist <= 1.8 && !tb.isJumping) {
             tb.fsmState = 'HARVEST';
-            tb.harvestTimer = 1.35;
+            tb.harvestTimer = 1.25;
             tb.isMoving = false;
+            tb.isSprinting = false;
           }
           break;
         }
 
         case 'HARVEST': {
+          this.updateBotSprintStamina(tb, false, false, dt);
           if (!tb.targetCropId || this.callbacks.isCropHarvested(tb.targetCropId)) {
             tb.fsmState = 'SEEK_CROP';
             this.pickCropTarget(tb);
@@ -1057,28 +1463,73 @@ export class BotEngine {
 
         case 'FLEE_HIDE': {
           tb.isFlashlightOn = false;
-          const distToBush = Math.hypot(tb.fleeBushX - tb.x, tb.fleeBushZ - tb.z);
+          tb.fleeReplanTimer = Math.max(0, tb.fleeReplanTimer - dt);
+          const distToTarget = Math.hypot(tb.fleeBushX - tb.x, tb.fleeBushZ - tb.z);
 
-          // If a Wolf gets very close while hiding in a bush, bolt out to another bush!
-          if (distToBush <= 1.5 && threat.isWolf && threat.dist < 6.5) {
-            this.triggerThiefBotFlee(tb, threat.x, threat.z);
+          // CRITICAL: If a Wolf approaches while hiding in a bush (or targeting a bush), BOLT OUT & Shift-sprint!
+          if (wolfNearby && (tb.fleeIsBushTarget || distToTarget <= 2.2)) {
+            const pt = this.pickOpenEscapePoint(tb, threat.wolfX, threat.wolfZ, true);
+            tb.fleeBushX = pt.x;
+            tb.fleeBushZ = pt.z;
+            tb.fleeIsBushTarget = false;
+            tb.fleeReplanTimer = 1.4;
+          } else if (
+            !tb.fleeIsBushTarget &&
+            tb.fleeReplanTimer <= 0 &&
+            threat.dist < 14.0
+          ) {
+            // Re-angle escape path dynamically so they weave away from pursuers instead of running into walls!
+            const pt = this.pickOpenEscapePoint(tb, threat.x, threat.z, true);
+            tb.fleeBushX = pt.x;
+            tb.fleeBushZ = pt.z;
+            tb.fleeReplanTimer = 1.5;
           }
 
-          if (distToBush > 1.35 || tb.isJumping) {
-            this.moveWithFenceVault(tb, tb.fleeBushX, tb.fleeBushZ, 9.4, dt, 0.45, 1.75, 0.45, false);
+          if (distToTarget > 1.45 || tb.isJumping) {
+            // Full Shift-sprint escape (10.6 m/s when stamina available, 6.2 m/s while regenerating!)
+            const wantsSprint = threat.dist < 24.0 || !tb.fleeIsBushTarget;
+            const sprinting = this.updateBotSprintStamina(tb, wantsSprint, true, dt);
+            const fleeSpeed = sprinting ? 10.6 : 6.2;
+
+            this.moveWithFenceVault(
+              tb,
+              tb.fleeBushX,
+              tb.fleeBushZ,
+              fleeSpeed,
+              dt,
+              0.45,
+              1.75,
+              0.45,
+              false
+            );
             tb.isMoving = true;
-            tb.isSprinting = true;
+            tb.isSprinting = sprinting;
             tb.fleeSafeTimer = 0;
+
+            // If we made it into Safe Zone while fleeing, sell crops & reset immediately!
+            if (inSafe) {
+              tb.inventory = { corn: 0, sugarcane: 0, durian: 0 };
+              tb.equippedWeapon = 'stick';
+              tb.fsmState = 'SEEK_CROP';
+              this.pickCropTarget(tb);
+            }
           } else {
-            // Crouched quietly inside the hiding bush!
-            if (threat.dist > 17.0) {
+            // Reached destination (either open safe spot or hiding bush with NO Wolf around)
+            this.updateBotSprintStamina(tb, false, false, dt);
+            if (!wolfNearby && threat.guardDist > 16.0) {
               tb.fleeSafeTimer += dt;
-              if (tb.fleeSafeTimer >= 3.2) {
+              const waitSec = tb.fleeIsBushTarget ? 2.2 : 0.8;
+              if (tb.fleeSafeTimer >= waitSec) {
                 const totalItems =
                   tb.inventory.corn + tb.inventory.sugarcane + tb.inventory.durian;
                 tb.fsmState = totalItems >= tb.sellTargetCount ? 'SELL' : 'SEEK_CROP';
                 if (tb.fsmState === 'SEEK_CROP') this.pickCropTarget(tb);
               }
+            } else if (wolfNearby) {
+              const pt = this.pickOpenEscapePoint(tb, threat.wolfX, threat.wolfZ, true);
+              tb.fleeBushX = pt.x;
+              tb.fleeBushZ = pt.z;
+              tb.fleeIsBushTarget = false;
             } else {
               tb.fleeSafeTimer = 0;
             }
@@ -1087,20 +1538,27 @@ export class BotEngine {
         }
 
         case 'SELL': {
+          // Shift-sprint back to Buyer Safe Zone whenever stamina > 35%!
+          const wantsSprint = tb.stamina > (tb.isSprinting ? 20 : 45);
+          const sprinting = this.updateBotSprintStamina(tb, wantsSprint, true, dt);
+          const speed = sprinting ? 10.6 : 6.5;
+
           const dist = this.moveWithFenceVault(
             tb,
             this.world.safeZoneCenter.x,
             this.world.safeZoneCenter.z,
-            6.8,
+            speed,
             dt,
             0.45,
-            1.7,
+            1.75,
             0.45,
             false
           );
           tb.isMoving = true;
+          tb.isSprinting = sprinting;
           if (dist <= 4.6 && !tb.isJumping) {
             tb.inventory = { corn: 0, sugarcane: 0, durian: 0 };
+            tb.equippedWeapon = 'stick'; // Upgrades to longer-reach Stick after cashing in!
             tb.sellTargetCount = 3 + Math.floor(Math.random() * 3);
             tb.fsmState = 'SEEK_CROP';
             this.pickCropTarget(tb);
@@ -1110,7 +1568,7 @@ export class BotEngine {
       }
 
       tb.isHiddenInBush =
-        !this.world.isInSafeZone(tb.x, tb.z) && this.world.isInHidingBush(tb.x, tb.z);
+        !inSafe && !tb.isMoving && this.world.isInHidingBush(tb.x, tb.z);
     }
   }
 
@@ -1564,6 +2022,8 @@ export class BotEngine {
         isHiddenInBush: tb.isHiddenInBush,
         isHarvesting: tb.isHarvesting,
         harvestNoiseRadius: tb.harvestNoiseRadius,
+        equippedWeapon: tb.equippedWeapon,
+        isAttacking: tb.attackAnimTimer > 0,
         hp: Math.round(tb.hp),
         maxHp: tb.maxHp,
       });

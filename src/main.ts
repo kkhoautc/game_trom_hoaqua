@@ -729,11 +729,33 @@ function bootstrap(): void {
     },
   });
 
-  // 8b. Remote Players + Player-Owned Wolves + Server Online Bots + Offline Bot Thieves + Phase B Tactical 3D
+  // 8b. Remote Players + Player-Owned Wolves + Server Online Bots + Offline Pro Bot Thieves + Tactical 3D
   remotePlayerManager = new RemotePlayerManager(engine.scene, world);
   onlineBotManager = new OnlineBotManager(engine.scene, world);
-  offlineThiefBotManager = new OfflineThiefBotManager(engine.scene, world);
   tacticalManager = new TacticalManager(engine.scene, world);
+  offlineThiefBotManager = new OfflineThiefBotManager(engine.scene, world, {
+    onBotMeleeAttack: (origin, forwardDir, range, wolfStunSec, knockback) => {
+      const res = npcManager.handlePlayerMeleeAttack(
+        origin,
+        forwardDir,
+        range,
+        wolfStunSec,
+        knockback
+      );
+      const distToPlayer = Math.hypot(origin.x - player.position.x, origin.z - player.position.z);
+      if (distToPlayer <= 36) {
+        if (res.dogHitCount > 0) audio.playDogStunned();
+        if (res.guardHitCount > 0) audio.playGuardStunned();
+      }
+    },
+    onBotUseGadget: (gadget, x, z, dirX, dirZ, ownerName, modelFile) => {
+      tacticalManager.spawnOfflineBotGadget(gadget, x, z, dirX, dirZ, ownerName, modelFile);
+      const distToPlayer = Math.hypot(x - player.position.x, z - player.position.z);
+      if (distToPlayer <= 36) {
+        if (gadget === 'smoke' || gadget === 'clone') audio.playSmokePoof();
+      }
+    },
+  });
   playerDogManager = new PlayerDogManager(engine.scene, world, {
     onLocalDogBark: (x, z, inBush, thiefName) => {
       audio.playDogBarkAlert();

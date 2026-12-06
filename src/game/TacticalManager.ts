@@ -339,6 +339,51 @@ export class TacticalManager {
     return { ok: false, error: 'Kỹ năng này dùng trong chế độ Online (Phe Bảo Vệ)!' };
   }
 
+  /** Lets Offline Bot Thieves drop visible Meat Bait, Smoke Bombs & Decoy Clones! */
+  public spawnOfflineBotGadget(
+    gadget: 'bait' | 'smoke' | 'clone',
+    x: number,
+    z: number,
+    dirX: number,
+    dirZ: number,
+    ownerName: string,
+    modelFile: string
+  ): void {
+    const len = Math.hypot(dirX, dirZ) || 1;
+    const fx = dirX / len;
+    const fz = dirZ / len;
+    if (gadget === 'bait') {
+      this.offlineBaits.push({
+        id: `off_bot_bait_${this.offlineSeq++}`,
+        x: Math.max(-75, Math.min(75, x + fx * 4.8)),
+        z: Math.max(-75, Math.min(75, z + fz * 4.8)),
+        remainingSec: 4.5,
+      });
+    } else if (gadget === 'smoke') {
+      this.offlineSmokes.push({
+        id: `off_bot_smoke_${this.offlineSeq++}`,
+        x: Math.max(-75, Math.min(75, x + fx * 1.4)),
+        z: Math.max(-75, Math.min(75, z + fz * 1.4)),
+        radius: 6.5,
+        remainingSec: 6.5,
+      });
+    } else if (gadget === 'clone') {
+      this.offlineClones.push({
+        id: `off_bot_clone_${this.offlineSeq++}`,
+        ownerName,
+        modelFile,
+        x: Math.max(-75, Math.min(75, x + fx * 0.7)),
+        y: 0,
+        z: Math.max(-75, Math.min(75, z + fz * 0.7)),
+        yaw: Math.atan2(fx, fz),
+        isJumping: false,
+        jumpElapsed: 0,
+        jumpCooldown: 0,
+        remainingSec: 7.0,
+      });
+    }
+  }
+
   public syncSnapshot(snapshot: TacticalWorldSnapshot): void {
     this.latestSnapshot = snapshot;
     this.reconcileMeshes(snapshot);
