@@ -201,6 +201,121 @@ export interface RoomRoster {
   totalThieves: number;
 }
 
+export type MatchPhase = 'playing' | 'summary';
+export type MapEventKind = 'none' | 'golden_durian' | 'blood_moon';
+export type TacticalGadgetKey = 'bait' | 'smoke' | 'clone' | 'trap' | 'whistle';
+export type EmotePresetId = 'mercy' | 'taunt' | 'bark' | 'durian' | 'halt' | 'dance';
+
+export interface MatchStateSnapshot {
+  matchNumber: number;
+  phase: MatchPhase;
+  remainingSec: number;
+  durationSec: number;
+}
+
+export interface MatchMvpThief {
+  username: string;
+  moneyEarned: number;
+  duriansStolen: number;
+  cropsStolen: number;
+  isGuest?: boolean;
+}
+
+export interface MatchMvpGuard {
+  username: string;
+  thievesCaught: number;
+  hitsLanded: number;
+  moneyEarned: number;
+  isGuest?: boolean;
+}
+
+export interface MatchScoreboardEntry {
+  username: string;
+  role: 'thief' | 'guard';
+  moneyEarned: number;
+  highlightLabel: string;
+  isMvp: boolean;
+}
+
+export interface MatchSummaryPayload {
+  matchNumber: number;
+  roomCode: string;
+  nextMatchInSec: number;
+  thiefMvp: MatchMvpThief | null;
+  guardMvp: MatchMvpGuard | null;
+  scoreboard: MatchScoreboardEntry[];
+}
+
+export interface MapEventState {
+  kind: MapEventKind;
+  remainingSec: number;
+  rewardMultiplier: number;
+  wolfSpeedMultiplier: number;
+  goldenDurian: {
+    id: string;
+    x: number;
+    z: number;
+    value: number;
+  } | null;
+}
+
+export interface TacticalWorldSnapshot {
+  baits: Array<{ id: string; ownerSocketId: string; x: number; z: number; remainingSec: number }>;
+  smokes: Array<{
+    id: string;
+    ownerSocketId: string;
+    x: number;
+    z: number;
+    radius: number;
+    remainingSec: number;
+  }>;
+  clones: Array<{
+    id: string;
+    ownerSocketId: string;
+    ownerName: string;
+    modelFile: string;
+    x: number;
+    y: number;
+    z: number;
+    yaw: number;
+    isJumping: boolean;
+    remainingSec: number;
+  }>;
+  traps: Array<{ id: string; ownerSocketId: string; x: number; z: number; remainingSec: number }>;
+  whistleMarks: Array<{
+    id: string;
+    targetId: string;
+    targetName: string;
+    x: number;
+    z: number;
+    remainingSec: number;
+    reason: 'whistle' | 'trap';
+  }>;
+}
+
+export interface EmoteBroadcastPayload {
+  senderSocketId: string;
+  senderName: string;
+  role: 'thief' | 'guard';
+  emoteId: EmotePresetId;
+  text: string;
+  x: number;
+  z: number;
+  danceSec: number;
+}
+
+export interface LeaderboardEntry {
+  rank: number;
+  userId: number;
+  username: string;
+  role: 'thief' | 'guard';
+  moneyEarned: number;
+  duriansStolen: number;
+  thievesCaught: number;
+  mvpWins: number;
+  matchesPlayed: number;
+}
+
 export interface RemotePlayerMinimapSnapshot {
   socketId: string;
   username: string;
@@ -243,6 +358,8 @@ export interface PlayerTelemetry {
   isAttacking: boolean;
   gunCooldownRatio: number; // 0 = ready, 1 = just fired
   stunRemaining: number; // seconds remaining if Guard was stunned by Thief melee
+  rootRemaining?: number; // seconds remaining if Thief stepped in Bear Trap
+  isInSmoke?: boolean;
   speed: number;
   position: { x: number; y: number; z: number };
   yaw: number;

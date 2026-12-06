@@ -390,10 +390,11 @@ export class PlayerDogManager {
     localPos: THREE.Vector3,
     localYaw: number,
     localFlashlightRange: number,
-    thiefTargets: RemoteThiefTarget[]
+    thiefTargets: RemoteThiefTarget[],
+    tactical?: { wolfSpeedMultiplier?: number; baits?: Array<{ x: number; z: number }> }
   ): void {
     if (this.localDog) {
-      this.updateLocalDog(dt, elapsed, localPos, localYaw, thiefTargets);
+      this.updateLocalDog(dt, elapsed, localPos, localYaw, thiefTargets, tactical);
     }
     this.updateRemoteDogs(dt, elapsed, localPos, localFlashlightRange);
   }
@@ -469,7 +470,8 @@ export class PlayerDogManager {
     elapsed: number,
     ownerPos: THREE.Vector3,
     ownerYaw: number,
-    thiefTargets: RemoteThiefTarget[]
+    thiefTargets: RemoteThiefTarget[],
+    tactical?: { wolfSpeedMultiplier?: number; baits?: Array<{ x: number; z: number }> }
   ): void {
     const dog = this.localDog;
     if (!dog) return;
@@ -478,8 +480,41 @@ export class PlayerDogManager {
     if (dog.biteCooldown > 0) dog.biteCooldown = Math.max(0, dog.biteCooldown - dt);
     if (dog.barkCooldown > 0) dog.barkCooldown = Math.max(0, dog.barkCooldown - dt);
 
-    const stats = getPlayerDogStats(dog.level);
+    const rawStats = getPlayerDogStats(dog.level);
+    const speedMult = tactical?.wolfSpeedMultiplier ?? 1.0;
+    const stats = { ...rawStats, speed: rawStats.speed * speedMult };
     const maxLeashDist = Math.max(36, stats.sniffRange + 14);
+
+    // Meat Bait distraction: if a Thief threw Meat Bait within 22m, the Guard's Wolf runs to chew it!
+    if (dog.state !== 'STUNNED' && tactical?.baits && tactical.baits.length > 0) {
+      let nearestBait: { x: number; z: number; dist: number } | null = null;
+      for (const b of tactical.baits) {
+        const d = Math.hypot(b.x - dog.position.x, b.z - dog.position.z);
+        if (d <= 22 && (!nearestBait || d < nearestBait.dist)) {
+          nearestBait = { x: b.x, z: b.z, dist: d };
+        }
+      }
+      if (nearestBait) {
+        dog.state = 'CHASE';
+        dog.targetSocketId = null;
+        let baitMoving = false;
+        if (nearestBait.dist > 0.9 || dog.isJumping) {
+          this.moveLocalDogToward(dog, nearestBait.x, nearestBait.z, stats.speed, dt);
+          baitMoving = true;
+        }
+        dog.rig.group.position.copy(dog.position);
+        dog.rig.group.rotation.y = dog.yaw;
+        dog.rig.group.visible = true;
+        if (dog.gltf) {
+          dog.gltf.animator.update(dt, {
+            speed: baitMoving ? stats.speed : 0,
+            isSprinting: baitMoving,
+            isGrounded: !dog.isJumping,
+          });
+        }
+        return;
+      }
+    }
 
     // Sniff out closest online Thief (WORKS STRAIGHT THROUGH LARGE HIDING BUSHES!)
     let bestTarget: RemoteThiefTarget | null = null;

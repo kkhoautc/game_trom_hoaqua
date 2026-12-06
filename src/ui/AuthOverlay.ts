@@ -39,6 +39,7 @@ export interface AuthOverlayCallbacks {
   onPlayOffline: (characterModel: string) => void;
   onGuestUpgraded?: (data: GuestUpgradeSuccess) => void;
   onCloseUpgradeInMatch?: () => void;
+  onOpenLeaderboard?: () => void;
 }
 
 type OverlayView = 'auth' | 'role_select' | 'offline_character' | 'upgrade_guest';
@@ -733,14 +734,22 @@ export class AuthOverlay {
           </button>
         </form>
 
-        <div class="mt-4 pt-3 border-t border-white/10">
+        <div class="mt-4 pt-3 border-t border-white/10 grid grid-cols-2 gap-2">
           <button
             type="button"
             id="auth-offline-btn"
-            class="w-full py-2 rounded-xl bg-white/8 hover:bg-white/15 border border-white/15 text-[11px] font-bold text-white/80 tracking-wide transition cursor-pointer flex items-center justify-center gap-2"
+            class="py-2 px-2 rounded-xl bg-white/8 hover:bg-white/15 border border-white/15 text-[11px] font-bold text-white/80 tracking-wide transition cursor-pointer flex items-center justify-center gap-1.5 truncate"
           >
             <span>🎮</span>
-            <span>Chơi Offline 1 mình (${this.escapeHtml(curChar.displayName)})</span>
+            <span class="truncate">Offline (${this.escapeHtml(curChar.displayName)})</span>
+          </button>
+          <button
+            type="button"
+            id="auth-leaderboard-btn"
+            class="py-2 px-2 rounded-xl bg-amber-400/16 hover:bg-amber-400/28 border border-amber-300/45 text-[11px] font-extrabold text-amber-200 tracking-wide transition cursor-pointer flex items-center justify-center gap-1.5"
+          >
+            <span>🏆</span>
+            <span>Bảng Xếp Hạng</span>
           </button>
         </div>
       </div>
@@ -936,6 +945,13 @@ export class AuthOverlay {
                 `
                 : ''
             }
+            <button
+              type="button"
+              id="role-leaderboard-btn"
+              class="px-3 py-1.5 rounded-xl bg-amber-400/18 hover:bg-amber-400/30 border border-amber-300/45 text-xs font-extrabold text-amber-200 cursor-pointer transition"
+            >
+              🏆 Top
+            </button>
             <button
               type="button"
               id="role-offline-btn"
@@ -1261,6 +1277,10 @@ export class AuthOverlay {
         this.render();
       });
 
+      document.getElementById('auth-leaderboard-btn')?.addEventListener('click', () => {
+        this.callbacks.onOpenLeaderboard?.();
+      });
+
       const form = document.getElementById('auth-form') as HTMLFormElement | null;
       form?.addEventListener('submit', (e) => {
         e.preventDefault();
@@ -1318,6 +1338,10 @@ export class AuthOverlay {
 
       document.getElementById('role-upgrade-guest-btn')?.addEventListener('click', () => {
         this.showUpgradeGuest(false);
+      });
+
+      document.getElementById('role-leaderboard-btn')?.addEventListener('click', () => {
+        this.callbacks.onOpenLeaderboard?.();
       });
 
       document.getElementById('role-offline-btn')?.addEventListener('click', () => {

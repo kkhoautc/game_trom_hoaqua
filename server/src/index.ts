@@ -6,6 +6,8 @@ import { Server as SocketIOServer } from 'socket.io';
 import { initDatabase, isDatabaseReady } from './db';
 import { authRouter } from './auth';
 import { MAX_PLAYERS_PER_ROOM } from './GameRoom';
+import { getLeaderboard, type LeaderboardPeriod } from './leaderboard';
+import type { PlayerRole } from './profile';
 import { RoomManager } from './RoomManager';
 
 const PORT = Number(process.env.PORT) || 3001;
@@ -100,6 +102,25 @@ app.post('/api/rooms', (_req, res) => {
     room: summary,
     sharePath: `/?room=${summary.roomCode}`,
   });
+});
+
+// Weekly / Monthly Neon PostgreSQL Leaderboard (Thief = Vua Đạo Chích | Guard = Khắc Tinh Của Trộm)
+app.get('/api/leaderboard', async (req, res) => {
+  try {
+    const periodRaw = req.query.period === 'month' ? 'month' : 'week';
+    const roleRaw: PlayerRole = req.query.role === 'guard' ? 'guard' : 'thief';
+    const rows = await getLeaderboard(periodRaw as LeaderboardPeriod, roleRaw, 20);
+    res.json({
+      ok: true,
+      period: periodRaw,
+      role: roleRaw,
+      dbReady: isDatabaseReady(),
+      entries: rows,
+    });
+  } catch (err) {
+    console.error('[Leaderboard] API error:', err);
+    res.status(500).json({ ok: false, error: 'Không tải được bảng xếp hạng.' });
+  }
 });
 
 async function bootstrap(): Promise<void> {

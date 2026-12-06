@@ -4,15 +4,20 @@ import type {
   DeathDropSummary,
   DetectionReason,
   DogSnapshot,
+  EmotePresetId,
   EngineStats,
   FieldPatch,
   GameStateSnapshot,
   GuardSensorAlert,
   HidingBush,
+  MapEventState,
+  MatchStateSnapshot,
   NPCSnapshot,
   PlayerTelemetry,
   RemotePlayerMinimapSnapshot,
   RoomRoster,
+  TacticalGadgetKey,
+  TacticalWorldSnapshot,
 } from '../types';
 import type { GuardProfile, PlayerRole } from '../network/ApiClient';
 import { CROP_CONFIGS } from '../game/GameState';
@@ -47,6 +52,20 @@ export interface HUDCallbacks {
   onShareRoom?: () => void;
   onUpgradeGuest?: () => void;
   onToggleTouchControls?: () => boolean;
+  onUseGadget?: (gadget: TacticalGadgetKey) => void;
+  onSendEmote?: (emoteId: EmotePresetId) => void;
+  onClaimGoldenDurian?: () => void;
+  onOpenLeaderboard?: () => void;
+}
+
+export interface PhaseBHudContext {
+  matchState?: MatchStateSnapshot | null;
+  mapEvent?: MapEventState | null;
+  gadgetCooldowns?: Record<TacticalGadgetKey, number>;
+  nearGoldenDurian?: boolean;
+  whistleMarks?: TacticalWorldSnapshot['whistleMarks'];
+  smokes?: TacticalWorldSnapshot['smokes'];
+  traps?: TacticalWorldSnapshot['traps'];
 }
 
 export class HUD {
@@ -88,8 +107,22 @@ export class HUD {
 
   private readonly dangerBannerEl: HTMLElement;
   private readonly dangerTextEl: HTMLElement;
+  private readonly matchTimerEl: HTMLElement;
   private readonly rosterGuardTextEl: HTMLElement;
   private readonly rosterThiefTextEl: HTMLElement;
+  private readonly bloodMoonVignetteEl: HTMLElement;
+  private readonly eventBannerEl: HTMLElement;
+  private readonly eventArrowEl: HTMLElement;
+  private readonly eventTextEl: HTMLElement;
+  private readonly rootBannerEl: HTMLElement;
+  private readonly rootTextEl: HTMLElement;
+  private readonly goldenClaimBoxEl: HTMLElement;
+  private readonly goldenClaimBtnEl: HTMLButtonElement;
+  private readonly gadgetBarEl: HTMLElement;
+  private readonly emoteMenuEl: HTMLElement;
+  private readonly emoteToggleBtnEl: HTMLButtonElement;
+  private readonly leaderboardBtnEl: HTMLButtonElement;
+  private emoteMenuOpen = false;
   private readonly barkBadgeEl: HTMLElement;
   private readonly barkReasonTextEl: HTMLElement;
   private readonly shopBlockedBannerEl: HTMLElement;
@@ -229,9 +262,52 @@ export class HUD {
 
     this.dangerBannerEl = document.getElementById('hud-danger-banner')!;
     this.dangerTextEl = document.getElementById('hud-danger-text')!;
+    this.matchTimerEl = document.getElementById('hud-match-timer')!;
     this.rosterGuardTextEl = document.getElementById('hud-roster-guard')!;
     this.rosterThiefTextEl = document.getElementById('hud-roster-thief')!;
+    this.bloodMoonVignetteEl = document.getElementById('hud-bloodmoon-vignette')!;
+    this.eventBannerEl = document.getElementById('hud-event-banner')!;
+    this.eventArrowEl = document.getElementById('hud-event-arrow')!;
+    this.eventTextEl = document.getElementById('hud-event-text')!;
+    this.rootBannerEl = document.getElementById('hud-root-banner')!;
+    this.rootTextEl = document.getElementById('hud-root-text')!;
+    this.goldenClaimBoxEl = document.getElementById('hud-golden-claim-box')!;
+    this.goldenClaimBtnEl = document.getElementById('hud-golden-claim-btn') as HTMLButtonElement;
+    this.gadgetBarEl = document.getElementById('hud-gadget-bar')!;
+    this.emoteMenuEl = document.getElementById('hud-emote-menu')!;
+    this.emoteToggleBtnEl = document.getElementById('hud-emote-toggle-btn') as HTMLButtonElement;
+    this.leaderboardBtnEl = document.getElementById('hud-leaderboard-btn') as HTMLButtonElement;
     this.barkBadgeEl = document.getElementById('hud-bark-badge')!;
+
+    this.goldenClaimBtnEl.addEventListener('click', (e) => {
+      e.stopPropagation();
+      this.callbacks.onClaimGoldenDurian?.();
+    });
+    this.leaderboardBtnEl.addEventListener('click', (e) => {
+      e.stopPropagation();
+      this.callbacks.onOpenLeaderboard?.();
+    });
+    this.emoteToggleBtnEl.addEventListener('click', (e) => {
+      e.stopPropagation();
+      this.toggleEmoteMenu();
+    });
+    this.gadgetBarEl.querySelectorAll<HTMLButtonElement>('[data-gadget]').forEach((btn) => {
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        const key = btn.dataset.gadget as TacticalGadgetKey;
+        if (key) this.callbacks.onUseGadget?.(key);
+      });
+    });
+    this.emoteMenuEl.querySelectorAll<HTMLButtonElement>('[data-emote]').forEach((btn) => {
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        const emoteId = btn.dataset.emote as EmotePresetId;
+        if (emoteId) {
+          this.callbacks.onSendEmote?.(emoteId);
+          this.setEmoteMenuOpen(false);
+        }
+      });
+    });
     this.barkReasonTextEl = document.getElementById('hud-bark-reason-text')!;
     this.shopBlockedBannerEl = document.getElementById('hud-shop-blocked-banner')!;
     this.shopBlockedTextEl = document.getElementById('hud-shop-blocked-text')!;
@@ -337,6 +413,16 @@ export class HUD {
 
   public resetMinimapCache(): void {
     this.staticMinimapCanvas = null;
+  }
+
+  public setEmoteMenuOpen(open: boolean): void {
+    this.emoteMenuOpen = open;
+    this.emoteMenuEl.classList.toggle('hidden', !open);
+  }
+
+  public toggleEmoteMenu(): boolean {
+    this.setEmoteMenuOpen(!this.emoteMenuOpen);
+    return this.emoteMenuOpen;
   }
 
   public setTouchToggleVisual(active: boolean): void {
@@ -502,6 +588,13 @@ export class HUD {
         style="background: radial-gradient(circle at center, rgba(251,191,36,0.04) 40%, rgba(217,119,6,0.58) 100%);"
       ></div>
 
+      <!-- Blood Moon Crimson Edge Vignette -->
+      <div
+        id="hud-bloodmoon-vignette"
+        class="pointer-events-none fixed inset-0 opacity-0 transition-opacity duration-500"
+        style="background: radial-gradient(circle at center, rgba(190,18,60,0.0) 56%, rgba(159,18,57,0.52) 100%);"
+      ></div>
+
       <!-- Top-Left: Online Pill + Room Invite + Zone + Money, Backpack/Guard Gear -->
       <div class="fixed top-2.5 left-2.5 sm:top-4 sm:left-4 flex flex-col gap-1.5 sm:gap-2.5 max-w-[185px] sm:max-w-[295px]">
         <div class="flex flex-wrap items-center gap-1.5">
@@ -598,15 +691,39 @@ export class HUD {
         </div>
       </div>
 
-      <!-- Top-Center Stack: Room Quota Roster + Dog Bark Alert + Detection Banner + Compass -->
-      <div class="fixed top-4 left-1/2 -translate-x-1/2 flex flex-col items-center gap-2 pointer-events-none">
+      <!-- Top-Center Stack: Match Clock + Roster + Map Event + Alerts + Compass -->
+      <div class="fixed top-2.5 sm:top-4 left-1/2 -translate-x-1/2 flex flex-col items-center gap-1.5 sm:gap-2 pointer-events-none">
         <div
           id="hud-roster-pill"
-          class="bg-[#12101f]/86 border border-white/15 rounded-full px-3.5 py-1 shadow-xl flex items-center gap-2.5 text-[11px] font-bold tracking-wide whitespace-nowrap"
+          class="bg-[#12101f]/88 border border-white/15 rounded-full px-3 py-1 shadow-xl flex items-center gap-2 text-[10px] sm:text-[11px] font-bold tracking-wide whitespace-nowrap"
         >
-          <span id="hud-roster-guard" class="text-sky-300">👮 Bảo vệ: 10 (0 Người / 10 Bot)</span>
+          <span id="hud-match-timer" class="font-mono text-emerald-300 font-black">⏱️ 06:00</span>
           <span class="text-white/25">|</span>
-          <span id="hud-roster-thief" class="text-amber-300">🥷 Trộm: 5 (1 Người / 4 Bot)</span>
+          <span id="hud-roster-guard" class="text-sky-300">👮 Bảo vệ: 10 (0 Người / 10 Bot)</span>
+          <span class="text-white/25 hidden sm:inline">|</span>
+          <span id="hud-roster-thief" class="text-amber-300 hidden sm:inline">🥷 Trộm: 5 (1 Người / 4 Bot)</span>
+        </div>
+
+        <!-- Dynamic Map Event Banner (Golden Durian $150 or Blood Moon x2!) -->
+        <div
+          id="hud-event-banner"
+          class="hidden bg-amber-950/92 border border-amber-400/80 rounded-full px-3.5 py-1 shadow-[0_0_24px_rgba(251,191,36,0.5)] flex items-center gap-2 animate-pulse"
+        >
+          <span
+            id="hud-event-arrow"
+            class="hidden inline-flex items-center justify-center w-5 h-5 rounded-full bg-amber-400/25 text-amber-200 font-bold text-xs transition-transform duration-75"
+            style="transform: rotate(0deg)"
+          >▲</span>
+          <span id="hud-event-text" class="text-[11px] sm:text-xs font-black tracking-wide text-amber-100 whitespace-nowrap">🌟 SẦU RIÊNG HOÀNG KIM!</span>
+        </div>
+
+        <!-- Bear Trap Rooted Warning Banner -->
+        <div
+          id="hud-root-banner"
+          class="hidden bg-rose-950/95 border-2 border-rose-500 rounded-full px-4 py-1.5 shadow-[0_0_25px_rgba(244,63,94,0.65)] flex items-center gap-2 animate-bounce"
+        >
+          <span class="text-sm leading-none">🪤</span>
+          <span id="hud-root-text" class="text-xs font-black tracking-wider uppercase text-rose-100 whitespace-nowrap">DÍNH BẪY KẸP CHÂN! (2.5s)</span>
         </div>
 
         <div
@@ -725,6 +842,14 @@ export class HUD {
             </button>
             <button
               type="button"
+              id="hud-leaderboard-btn"
+              class="pointer-events-auto w-full flex items-center justify-center gap-1 py-0.5 sm:py-1 px-2 rounded-lg bg-amber-400/20 hover:bg-amber-400/35 border border-amber-300/45 text-[10px] sm:text-[11px] font-sans font-bold text-amber-200 cursor-pointer transition"
+              title="Mở Bảng Xếp Hạng Tuần / Tháng (Phím L)"
+            >
+              🏆 Bảng Xếp Hạng [L]
+            </button>
+            <button
+              type="button"
               id="hud-switch-role-btn"
               class="hidden pointer-events-auto w-full flex items-center justify-center gap-1 py-0.5 sm:py-1 px-2 rounded-lg bg-sky-500/20 hover:bg-sky-500/35 border border-sky-400/40 text-[10px] sm:text-[11px] font-sans font-bold text-sky-200 cursor-pointer transition"
               title="Quay lại màn hình chọn Phe & Phòng Online"
@@ -754,6 +879,78 @@ export class HUD {
 
       <!-- Bottom-Center: Buyer Prompt / Harvest Prompt + HP & Stamina + Controls -->
       <div class="fixed bottom-3 sm:bottom-4 left-1/2 -translate-x-1/2 flex flex-col items-center gap-1.5 sm:gap-2 w-[calc(100%-290px)] min-w-[180px] sm:w-full max-w-2xl px-1 sm:px-4">
+        <!-- Golden Durian $150 Interactive Claim Box -->
+        <div
+          id="hud-golden-claim-box"
+          class="hidden bg-amber-950/95 border-2 border-amber-300 rounded-2xl px-4 py-2 shadow-[0_0_28px_rgba(251,191,36,0.6)] flex items-center justify-between gap-3 min-w-[260px]"
+        >
+          <div>
+            <div class="text-xs font-black text-amber-200 tracking-wide">🌟 SẦU RIÊNG HOÀNG KIM ($150)!</div>
+            <div class="text-[10px] text-amber-100/80">Bấm [E] hoặc nút bên phải để giật ngay!</div>
+          </div>
+          <button
+            type="button"
+            id="hud-golden-claim-btn"
+            class="pointer-events-auto px-3 py-1.5 rounded-xl bg-amber-300 hover:bg-amber-200 text-[#0c0e18] text-xs font-black cursor-pointer transition shrink-0"
+          >
+            GIẬT NGAY [E]
+          </button>
+        </div>
+
+        <!-- Quick-Chat Funny Emotes Popup Menu ([T]) -->
+        <div
+          id="hud-emote-menu"
+          class="hidden pointer-events-auto bg-[#12101f]/95 border border-amber-400/45 rounded-2xl p-2 shadow-2xl grid grid-cols-2 sm:grid-cols-3 gap-1.5 max-w-md"
+        >
+          <button type="button" data-emote="mercy" class="px-2.5 py-1.5 rounded-xl bg-white/8 hover:bg-amber-400/25 text-xs font-bold text-white cursor-pointer transition text-left">😱 Tha em anh ơi!</button>
+          <button type="button" data-emote="taunt" class="px-2.5 py-1.5 rounded-xl bg-white/8 hover:bg-amber-400/25 text-xs font-bold text-white cursor-pointer transition text-left">😜 Lêu lêu!</button>
+          <button type="button" data-emote="bark" class="px-2.5 py-1.5 rounded-xl bg-white/8 hover:bg-amber-400/25 text-xs font-bold text-white cursor-pointer transition text-left">🐺 Gâu gâu!</button>
+          <button type="button" data-emote="durian" class="px-2.5 py-1.5 rounded-xl bg-white/8 hover:bg-amber-400/25 text-xs font-bold text-white cursor-pointer transition text-left">🍈 Sầu riêng của tao!</button>
+          <button type="button" data-emote="halt" class="px-2.5 py-1.5 rounded-xl bg-white/8 hover:bg-sky-400/25 text-xs font-bold text-white cursor-pointer transition text-left">🚨 Đứng lại!</button>
+          <button type="button" data-emote="dance" class="px-2.5 py-1.5 rounded-xl bg-white/8 hover:bg-emerald-400/25 text-xs font-bold text-white cursor-pointer transition text-left">💃 Nhảy trêu ngươi!</button>
+        </div>
+
+        <!-- Phase B Tactical Gadgets + Quick-Chat Bar ([Z] [X] [C] [T]) -->
+        <div
+          id="hud-gadget-bar"
+          class="pointer-events-auto bg-[#161224]/86 border border-white/15 rounded-2xl px-2 py-1 shadow-xl flex items-center gap-1.5 flex-wrap justify-center"
+        >
+          <!-- Thief Gadgets -->
+          <button type="button" data-gadget="bait" data-role-gadget="thief" class="flex items-center gap-1 px-2.5 py-1 rounded-xl bg-orange-500/20 hover:bg-orange-500/35 border border-orange-400/45 text-[11px] font-extrabold text-orange-100 cursor-pointer transition" title="Ném Mồi Thịt đánh lạc hướng Sói 4s [Z]">
+            <kbd class="hidden sm:inline px-1 rounded bg-black/40 text-orange-200 font-mono text-[9px]">Z</kbd>
+            <span>🥩 Mồi</span>
+            <span data-cd-for="bait" class="hidden font-mono text-[10px] text-rose-300"></span>
+          </button>
+          <button type="button" data-gadget="smoke" data-role-gadget="thief" class="flex items-center gap-1 px-2.5 py-1 rounded-xl bg-slate-500/25 hover:bg-slate-500/40 border border-slate-300/40 text-[11px] font-extrabold text-slate-100 cursor-pointer transition" title="Bom Khói che đèn pin Bảo Vệ 6.5s [X]">
+            <kbd class="hidden sm:inline px-1 rounded bg-black/40 text-slate-200 font-mono text-[9px]">X</kbd>
+            <span>💨 Khói</span>
+            <span data-cd-for="smoke" class="hidden font-mono text-[10px] text-rose-300"></span>
+          </button>
+          <button type="button" data-gadget="clone" data-role-gadget="thief" class="flex items-center gap-1 px-2.5 py-1 rounded-xl bg-fuchsia-500/22 hover:bg-fuchsia-500/38 border border-fuchsia-400/50 text-[11px] font-extrabold text-fuchsia-100 cursor-pointer transition" title="Tạo Phân Thân giống hệt mình chạy đánh lạc hướng 7s [C]">
+            <kbd class="hidden sm:inline px-1 rounded bg-black/40 text-fuchsia-200 font-mono text-[9px]">C</kbd>
+            <span>🪞 Phân Thân</span>
+            <span data-cd-for="clone" class="hidden font-mono text-[10px] text-rose-300"></span>
+          </button>
+
+          <!-- Guard Gadgets -->
+          <button type="button" data-gadget="trap" data-role-gadget="guard" class="hidden flex items-center gap-1 px-2.5 py-1 rounded-xl bg-rose-500/22 hover:bg-rose-500/38 border border-rose-400/50 text-[11px] font-extrabold text-rose-100 cursor-pointer transition" title="Đặt Bẫy Kẹp Chân ẩn giữ chân Trộm 2.5s [Z]">
+            <kbd class="hidden sm:inline px-1 rounded bg-black/40 text-rose-200 font-mono text-[9px]">Z</kbd>
+            <span>🪤 Bẫy Kẹp</span>
+            <span data-cd-for="trap" class="hidden font-mono text-[10px] text-amber-200"></span>
+          </button>
+          <button type="button" data-gadget="whistle" data-role-gadget="guard" class="hidden flex items-center gap-1 px-2.5 py-1 rounded-xl bg-sky-500/25 hover:bg-sky-500/40 border border-sky-400/50 text-[11px] font-extrabold text-sky-100 cursor-pointer transition" title="Còi Hú đánh dấu vị trí Trộm gần nhất cho toàn đội 5s [X]">
+            <kbd class="hidden sm:inline px-1 rounded bg-black/40 text-sky-200 font-mono text-[9px]">X</kbd>
+            <span>📢 Còi Hú</span>
+            <span data-cd-for="whistle" class="hidden font-mono text-[10px] text-amber-200"></span>
+          </button>
+
+          <!-- Quick-Chat Emote Toggle -->
+          <button type="button" id="hud-emote-toggle-btn" class="flex items-center gap-1 px-2.5 py-1 rounded-xl bg-amber-400/18 hover:bg-amber-400/32 border border-amber-300/45 text-[11px] font-extrabold text-amber-100 cursor-pointer transition" title="Mở Chat Nhanh / Emote hài hước [T]">
+            <kbd class="hidden sm:inline px-1 rounded bg-black/40 text-amber-200 font-mono text-[9px]">T</kbd>
+            <span>💬</span>
+          </button>
+        </div>
+
         <div
           id="hud-shop-prompt"
           class="hidden bg-[#161224]/90 border border-emerald-400/55 rounded-2xl px-4 py-2 shadow-2xl flex items-center justify-between gap-4 min-w-[310px]"
@@ -975,7 +1172,8 @@ export class HUD {
     shopOpen: boolean,
     remotePlayers: RemotePlayerMinimapSnapshot[] = [],
     guardSensor?: GuardSensorAlert,
-    roster?: RoomRoster | null
+    roster?: RoomRoster | null,
+    phaseB?: PhaseBHudContext
   ): void {
     this.worldMinX = -mapExtent;
     this.worldMaxX = mapExtent;
@@ -1321,7 +1519,88 @@ export class HUD {
       }
     }
 
-    // 9. Stats & Room Quota Roster Pill
+    // 9. Stats, 6-Min Match Clock, Map Events, Gadgets & Room Quota Roster Pill
+    if (phaseB?.matchState) {
+      const rem = Math.max(0, Math.ceil(phaseB.matchState.remainingSec));
+      const mm = String(Math.floor(rem / 60)).padStart(2, '0');
+      const ss = String(rem % 60).padStart(2, '0');
+      this.matchTimerEl.textContent =
+        phaseB.matchState.phase === 'summary'
+          ? `🏆 MVP (${rem}s)`
+          : `⏱️ #${phaseB.matchState.matchNumber} ${mm}:${ss}`;
+      this.matchTimerEl.className =
+        phaseB.matchState.phase === 'summary'
+          ? 'font-mono text-amber-300 font-black animate-pulse'
+          : rem <= 30
+            ? 'font-mono text-rose-400 font-black animate-pulse'
+            : 'font-mono text-emerald-300 font-black';
+    }
+
+    // Bear Trap Rooted indicator
+    const rootRem = telemetry.rootRemaining ?? 0;
+    const isRootedNow = rootRem > 0.05;
+    this.rootBannerEl.classList.toggle('hidden', !isRootedNow);
+    if (isRootedNow) {
+      this.rootTextEl.textContent = `DÍNH BẪY KẸP CHÂN! Khóa di chuyển (${rootRem.toFixed(1)}s)`;
+    }
+
+    // Dynamic Map Events Banner & Blood Moon vignette
+    const evt = phaseB?.mapEvent;
+    const isBloodMoon = evt?.kind === 'blood_moon';
+    this.bloodMoonVignetteEl.style.opacity = isBloodMoon ? '1' : '0';
+
+    if (evt && evt.kind === 'golden_durian' && evt.goldenDurian && !shopOpen) {
+      const toX = evt.goldenDurian.x - telemetry.position.x;
+      const toZ = evt.goldenDurian.z - telemetry.position.z;
+      const dist = Math.round(Math.hypot(toX, toZ));
+      const camFwdX = -Math.sin(telemetry.yaw);
+      const camFwdZ = -Math.cos(telemetry.yaw);
+      const camRightX = Math.cos(telemetry.yaw);
+      const camRightZ = -Math.sin(telemetry.yaw);
+      const angleDeg =
+        (Math.atan2(toX * camRightX + toZ * camRightZ, toX * camFwdX + toZ * camFwdZ) * 180) /
+        Math.PI;
+
+      this.eventBannerEl.classList.remove('hidden');
+      this.eventBannerEl.className =
+        'bg-amber-950/92 border border-amber-400/85 rounded-full px-3.5 py-1 shadow-[0_0_24px_rgba(251,191,36,0.55)] flex items-center gap-2 animate-pulse';
+      this.eventArrowEl.classList.remove('hidden');
+      this.eventArrowEl.style.transform = `rotate(${angleDeg.toFixed(1)}deg)`;
+      this.eventTextEl.textContent = `🌟 SẦU RIÊNG HOÀNG KIM ($${evt.goldenDurian.value}) • ${dist}m (${evt.remainingSec}s)`;
+    } else if (isBloodMoon && evt && !shopOpen) {
+      this.eventBannerEl.classList.remove('hidden');
+      this.eventBannerEl.className =
+        'bg-rose-950/95 border border-rose-400/85 rounded-full px-3.5 py-1 shadow-[0_0_26px_rgba(225,29,72,0.65)] flex items-center gap-2 animate-pulse';
+      this.eventArrowEl.classList.add('hidden');
+      this.eventTextEl.textContent = `🩸 ĐÊM TRĂNG MÁU • Sói +35% tốc · Thưởng x2 (${evt.remainingSec}s)`;
+    } else {
+      this.eventBannerEl.classList.add('hidden');
+    }
+
+    // Golden Durian interactive claim prompt (Thief within 3.6m!)
+    this.goldenClaimBoxEl.classList.toggle(
+      'hidden',
+      isGuard || shopOpen || !phaseB?.nearGoldenDurian
+    );
+
+    // Tactical Gadget role visibility & live cooldown labels
+    this.gadgetBarEl.classList.toggle('hidden', shopOpen);
+    this.gadgetBarEl.querySelectorAll<HTMLButtonElement>('[data-role-gadget]').forEach((btn) => {
+      const targetRole = btn.dataset.roleGadget;
+      const visible = targetRole === telemetry.role;
+      btn.classList.toggle('hidden', !visible);
+      if (visible && phaseB?.gadgetCooldowns) {
+        const gKey = btn.dataset.gadget as TacticalGadgetKey;
+        const cd = phaseB.gadgetCooldowns[gKey] ?? 0;
+        const cdEl = btn.querySelector<HTMLElement>(`[data-cd-for="${gKey}"]`);
+        if (cdEl) {
+          cdEl.classList.toggle('hidden', cd <= 0);
+          if (cd > 0) cdEl.textContent = `${cd}s`;
+        }
+        btn.style.opacity = cd > 0 ? '0.52' : '1';
+      }
+    });
+
     if (roster) {
       this.rosterGuardTextEl.textContent = `👮 Bảo vệ: ${roster.totalGuards} (${roster.humanGuards} Người / ${roster.botGuards} Bot)`;
       this.rosterThiefTextEl.textContent = `🥷 Trộm: ${roster.totalThieves} (${roster.humanThieves} Người / ${roster.botThieves} Bot)`;
@@ -1377,7 +1656,8 @@ export class HUD {
       fieldPatches,
       hidingBushes,
       safeZoneCenter,
-      safeZoneRadius
+      safeZoneRadius,
+      phaseB
     );
   }
 
@@ -1476,7 +1756,8 @@ export class HUD {
     fieldPatches: FieldPatch[],
     hidingBushes: HidingBush[],
     safeZoneCenter: { x: number; z: number },
-    safeZoneRadius: number
+    safeZoneRadius: number,
+    phaseB?: PhaseBHudContext
   ): void {
     const ctx = this.minimapCtx;
     const S = this.mapSize;
@@ -1645,6 +1926,61 @@ export class HUD {
           ctx.lineWidth = 1.1;
           ctx.stroke();
         }
+      }
+    }
+
+    // Phase B Minimap Overlays: Smoke Clouds, Bear Traps (Guard), Golden Durian Beacon, Whistle/Trap Marks!
+    if (phaseB?.smokes) {
+      for (const sm of phaseB.smokes) {
+        const sx = this.worldToMapX(sm.x);
+        const sy = this.worldToMapY(sm.z);
+        ctx.beginPath();
+        ctx.arc(sx, sy, Math.max(4, sm.radius * scaleX), 0, Math.PI * 2);
+        ctx.fillStyle = 'rgba(148, 163, 184, 0.42)';
+        ctx.fill();
+      }
+    }
+    if (telemetry.role === 'guard' && phaseB?.traps) {
+      for (const tr of phaseB.traps) {
+        const tx = this.worldToMapX(tr.x);
+        const ty = this.worldToMapY(tr.z);
+        ctx.beginPath();
+        ctx.arc(tx, ty, 2.6, 0, Math.PI * 2);
+        ctx.fillStyle = '#38bdf8';
+        ctx.fill();
+        ctx.strokeStyle = '#fb7185';
+        ctx.lineWidth = 1;
+        ctx.stroke();
+      }
+    }
+    if (phaseB?.mapEvent?.kind === 'golden_durian' && phaseB.mapEvent.goldenDurian) {
+      const gx = this.worldToMapX(phaseB.mapEvent.goldenDurian.x);
+      const gy = this.worldToMapY(phaseB.mapEvent.goldenDurian.z);
+      ctx.beginPath();
+      ctx.arc(gx, gy, 7.5, 0, Math.PI * 2);
+      ctx.fillStyle = 'rgba(253, 224, 71, 0.35)';
+      ctx.fill();
+      ctx.strokeStyle = '#fde047';
+      ctx.lineWidth = 1.8;
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.arc(gx, gy, 3.6, 0, Math.PI * 2);
+      ctx.fillStyle = '#fef08a';
+      ctx.fill();
+    }
+    if (telemetry.role === 'guard' && phaseB?.whistleMarks) {
+      for (const wm of phaseB.whistleMarks) {
+        const wx = this.worldToMapX(wm.x);
+        const wy = this.worldToMapY(wm.z);
+        ctx.beginPath();
+        ctx.arc(wx, wy, 7.2, 0, Math.PI * 2);
+        ctx.strokeStyle = wm.reason === 'trap' ? '#f43f5e' : '#fbbf24';
+        ctx.lineWidth = 1.8;
+        ctx.stroke();
+        ctx.beginPath();
+        ctx.arc(wx, wy, 3.2, 0, Math.PI * 2);
+        ctx.fillStyle = '#ff2e4c';
+        ctx.fill();
       }
     }
 

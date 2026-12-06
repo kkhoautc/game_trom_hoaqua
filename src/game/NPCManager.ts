@@ -735,7 +735,8 @@ export class NPCManager {
     elapsed: number,
     playerInput: PlayerStealthInput,
     cameraPos: THREE.Vector3,
-    playerRole: 'thief' | 'guard' = 'thief'
+    playerRole: 'thief' | 'guard' = 'thief',
+    tactical?: { wolfSpeedMultiplier?: number; baits?: Array<{ x: number; z: number }> }
   ): void {
     // AI guards & dogs treat Guard players as friendly teammates!
     const playerInSafeZone =
@@ -788,7 +789,7 @@ export class NPCManager {
     this.assignPooledGuardLight(0, nearest0);
     this.assignPooledGuardLight(1, nearest1);
 
-    this.updateDogs(dt, elapsed, playerInput, playerInSafeZone);
+    this.updateDogs(dt, elapsed, playerInput, playerInSafeZone, tactical);
 
     if (!this.isAnyGuardHostile()) {
       this.latestDetectionReason = 'none';
@@ -1601,9 +1602,11 @@ export class NPCManager {
     dt: number,
     elapsed: number,
     input: PlayerStealthInput,
-    playerInSafeZone: boolean
+    playerInSafeZone: boolean,
+    tactical?: { wolfSpeedMultiplier?: number; baits?: Array<{ x: number; z: number }> }
   ): void {
     const playerPos = input.position;
+    const wolfSpeedMult = tactical?.wolfSpeedMultiplier ?? 1.0;
 
     for (let i = 0; i < this.dogs.length; i++) {
       const dog = this.dogs[i];
@@ -1616,6 +1619,43 @@ export class NPCManager {
       }
       if (dog.biteCooldown > 0) {
         dog.biteCooldown = Math.max(0, dog.biteCooldown - dt);
+      }
+
+      // Meat Bait distraction for Offline Wolves (22m radius -> Wolf runs to chew meat!)
+      if (dog.state !== 'STUNNED' && tactical?.baits && tactical.baits.length > 0) {
+        let nearestBait: { x: number; z: number; dist: number } | null = null;
+        for (const b of tactical.baits) {
+          const d = Math.hypot(b.x - dog.position.x, b.z - dog.position.z);
+          if (d <= 22 && (!nearestBait || d < nearestBait.dist)) {
+            nearestBait = { x: b.x, z: b.z, dist: d };
+          }
+        }
+        if (nearestBait) {
+          dog.state = 'CHASE';
+          let baitMoving = false;
+          if (nearestBait.dist > 0.9 || dog.isJumping) {
+            this.moveDogToward(
+              dog,
+              nearestBait.x,
+              nearestBait.z,
+              dog.master.chaseSpeed * 1.85 * wolfSpeedMult,
+              dt,
+              true
+            );
+            baitMoving = true;
+          }
+          dog.rig.group.position.copy(dog.position);
+          dog.rig.group.rotation.y = dog.yaw;
+          dog.rig.group.visible = true;
+          if (dog.gltf) {
+            dog.gltf.animator.update(dt, {
+              speed: baitMoving ? 10.5 : 0,
+              isSprinting: baitMoving,
+              isGrounded: !dog.isJumping,
+            });
+          }
+          continue;
+        }
       }
 
       const dxP = playerPos.x - dog.position.x;
@@ -1714,8 +1754,15 @@ export class NPCManager {
           }
 
           if (distToPlayer > 1.1 || dog.isJumping) {
-            // Exact 2x master chase speed!
-            this.moveDogToward(dog, playerPos.x, playerPos.z, dog.master.chaseSpeed * 2, dt, true);
+            // Exact 2x master chase speed (boosted 1.35x during Blood Moon!)
+            this.moveDogToward(
+              dog,
+              playerPos.x,
+              playerPos.z,
+              dog.master.chaseSpeed * 2 * wolfSpeedMult,
+              dt,
+              true
+            );
             isMoving = true;
           } else {
             const desiredYaw = Math.atan2(dxP, dzP);

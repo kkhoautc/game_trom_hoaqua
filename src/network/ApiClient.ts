@@ -1,4 +1,4 @@
-import type { RoomRoster } from '../types';
+import type { LeaderboardEntry, RoomRoster } from '../types';
 
 export type PlayerRole = 'thief' | 'guard';
 
@@ -264,5 +264,25 @@ export class ApiClient {
     return this.request<{ ok: boolean; room: RoomSummary; sharePath: string }>('/api/rooms', {
       method: 'POST',
     });
+  }
+
+  public async getLeaderboard(
+    period: 'week' | 'month',
+    role: PlayerRole
+  ): Promise<{
+    ok: boolean;
+    period: 'week' | 'month';
+    role: PlayerRole;
+    dbReady: boolean;
+    entries: LeaderboardEntry[];
+  }> {
+    try {
+      return await this.request(
+        `/api/leaderboard?period=${encodeURIComponent(period)}&role=${encodeURIComponent(role)}`,
+        { method: 'GET' }
+      );
+    } catch {
+      return { ok: false, period, role, dbReady: false, entries: [] };
+    }
   }
 }

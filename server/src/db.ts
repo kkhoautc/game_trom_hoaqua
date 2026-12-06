@@ -85,8 +85,29 @@ export async function initDatabase(): Promise<boolean> {
       );
     `);
 
+    await client.query(`
+      CREATE TABLE IF NOT EXISTS match_leaderboard_entries (
+        id SERIAL PRIMARY KEY,
+        user_id INT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        username VARCHAR(32) NOT NULL,
+        role VARCHAR(16) NOT NULL CHECK (role IN ('thief', 'guard')),
+        money_earned INT NOT NULL DEFAULT 0,
+        durians_stolen INT NOT NULL DEFAULT 0,
+        thieves_caught INT NOT NULL DEFAULT 0,
+        mvp_wins INT NOT NULL DEFAULT 0,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      );
+    `);
+
+    await client.query(`
+      CREATE INDEX IF NOT EXISTS idx_leaderboard_role_created
+      ON match_leaderboard_entries (role, created_at DESC);
+    `);
+
     dbReady = true;
-    console.log('[DB] ✅ Kết nối Neon PostgreSQL thành công & đã sẵn sàng 2 bảng: users, player_profiles.');
+    console.log(
+      '[DB] ✅ Kết nối Neon PostgreSQL thành công & đã sẵn sàng 3 bảng: users, player_profiles, match_leaderboard_entries.'
+    );
     return true;
   } finally {
     client.release();

@@ -1,5 +1,16 @@
 import { io, type Socket } from 'socket.io-client';
-import type { CropInventory, CropType, RoomRoster } from '../types';
+import type {
+  CropInventory,
+  CropType,
+  EmoteBroadcastPayload,
+  EmotePresetId,
+  MapEventState,
+  MatchStateSnapshot,
+  MatchSummaryPayload,
+  RoomRoster,
+  TacticalGadgetKey,
+  TacticalWorldSnapshot,
+} from '../types';
 import type {
   AuthUser,
   GuardProfile,
@@ -132,6 +143,9 @@ export interface RoomInitPayload {
   guardOnlineCount: number;
   roster?: RoomRoster;
   bots?: RoomBotsSnapshot;
+  matchState?: MatchStateSnapshot;
+  mapEvent?: MapEventState;
+  tactical?: TacticalWorldSnapshot;
 }
 
 export interface RemoteShotPayload {
@@ -231,6 +245,42 @@ export interface SocketClientCallbacks {
   onDogStunned?: (payload: DogStunnedPayload) => void;
   onDogBark?: (payload: DogBarkPayload) => void;
   onGuardSalary?: (payload: { amount: number; money: number; profile?: GuardProfile }) => void;
+  onMatchState?: (state: MatchStateSnapshot) => void;
+  onMatchEnded?: (summary: MatchSummaryPayload) => void;
+  onMatchStarted?: (payload: { matchNumber: number; durationSec: number }) => void;
+  onMapEventState?: (state: MapEventState) => void;
+  onEventClaimed?: (payload: {
+    winnerSocketId: string;
+    winnerName: string;
+    reward: number;
+    x: number;
+    z: number;
+  }) => void;
+  onTacticalSync?: (snapshot: TacticalWorldSnapshot) => void;
+  onClonePopped?: (payload: {
+    cloneId: string;
+    ownerName: string;
+    shooterName: string;
+    x: number;
+    z: number;
+    taunt: string;
+  }) => void;
+  onTrapTriggered?: (payload: {
+    trapId: string;
+    victimSocketId: string;
+    victimName: string;
+    ownerName: string;
+    rootSec: number;
+    x: number;
+    z: number;
+  }) => void;
+  onWhistle?: (payload: {
+    guardName: string;
+    foundTargetName: string | null;
+    x: number;
+    z: number;
+  }) => void;
+  onEmote?: (payload: EmoteBroadcastPayload) => void;
   onSessionReplaced?: (reason: string) => void;
   onDisconnect?: (reason: string) => void;
 }
@@ -374,6 +424,46 @@ export class SocketClient {
 
     socket.on('guard:salary', (payload: { amount: number; money: number; profile?: GuardProfile }) => {
       this.callbacks.onGuardSalary?.(payload);
+    });
+
+    socket.on('match:state', (state: MatchStateSnapshot) => {
+      this.callbacks.onMatchState?.(state);
+    });
+
+    socket.on('match:ended', (summary: MatchSummaryPayload) => {
+      this.callbacks.onMatchEnded?.(summary);
+    });
+
+    socket.on('match:started', (payload: { matchNumber: number; durationSec: number }) => {
+      this.callbacks.onMatchStarted?.(payload);
+    });
+
+    socket.on('event:state', (state: MapEventState) => {
+      this.callbacks.onMapEventState?.(state);
+    });
+
+    socket.on('event:claimed', (payload) => {
+      this.callbacks.onEventClaimed?.(payload);
+    });
+
+    socket.on('room:tactical', (snapshot: TacticalWorldSnapshot) => {
+      this.callbacks.onTacticalSync?.(snapshot);
+    });
+
+    socket.on('tactical:clone_popped', (payload) => {
+      this.callbacks.onClonePopped?.(payload);
+    });
+
+    socket.on('tactical:trap_triggered', (payload) => {
+      this.callbacks.onTrapTriggered?.(payload);
+    });
+
+    socket.on('tactical:whistle', (payload) => {
+      this.callbacks.onWhistle?.(payload);
+    });
+
+    socket.on('chat:emote', (payload: EmoteBroadcastPayload) => {
+      this.callbacks.onEmote?.(payload);
     });
 
     socket.on('session:replaced', (payload: { reason?: string }) => {
@@ -564,6 +654,60 @@ export class SocketClient {
           resolve(res as { ok: boolean; error?: string });
         });
     });
+  }
+
+  public claimGoldenDurian(): Promise<{
+    ok: boolean;
+    error?: string;
+    reward?: number;
+    profile?: ThiefProfile;
+  }> {
+    return new Promise((resolve) => {
+      if (!this.socket?.connected) {
+        resolve({ ok: false, error: 'Chưa kết nối máy chủ.' });
+        return;
+      }
+      this.socket
+        .timeout(5000)
+        .emit('event:claim_golden_durian', (err: Error | null, res: unknown) => {
+          if (err || !res) {
+            resolve({ ok: false, error: 'Hết thời gian chờ.' });
+            return;
+          }
+          resolve(res as { ok: boolean; error?: string; reward?: number; profile?: ThiefProfile });
+        });
+    });
+  }
+
+  public useTacticalGadget(
+    gadget: TacticalGadgetKey,
+    dirX: number,
+    dirZ: number
+  ): Promise<{ ok: boolean; error?: string; cooldownSec?: number }> {
+    return new Promise((resolve) => {
+      if (!this.socket?.connected) {
+        resolve({ ok: false, error: 'Chưa kết nối máy chủ.' });
+        return;
+      }
+      this.socket
+        .timeout(5000)
+        .emit(
+          'tactical:use',
+          { gadget, dirX, dirZ },
+          (err: Error | null, res: unknown) => {
+            if (err || !res) {
+              resolve({ ok: false, error: 'Hết thời gian chờ.' });
+              return;
+            }
+            resolve(res as { ok: boolean; error?: string; cooldownSec?: number });
+          }
+        );
+    });
+  }
+
+  public sendEmote(emoteId: EmotePresetId): void {
+    if (!this.socket?.connected) return;
+    this.socket.emit('chat:emote', { emoteId });
   }
 
   public leaveRoom(): void {

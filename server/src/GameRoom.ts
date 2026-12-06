@@ -5,9 +5,22 @@ import {
   type HumanActorView,
   type RoomBotsSnapshot,
   type RoomRoster,
+  type TacticalBotEnvironment,
 } from './BotEngine';
 import { isDatabaseReady } from './db';
 import { guestStore } from './GuestStore';
+import { recordMatchLeaderboardEntry } from './leaderboard';
+import {
+  EMOTE_PRESETS,
+  type EmotePresetId,
+  type MapEventState,
+  type MatchPhase,
+  type MatchScoreboardEntry,
+  type MatchStateSnapshot,
+  type MatchSummaryPayload,
+  type TacticalGadgetKey,
+  type TacticalWorldSnapshot,
+} from './TacticalTypes';
 import {
   applyGuardShopPurchase,
   applyThiefBuyTool,
@@ -102,9 +115,70 @@ interface RoomPlayer {
   lastDogBiteAt: number;
   lastPvpHitAt: number;
   stunnedUntil: number;
+  rootedUntil: number;
   dogStunnedUntil: number;
   respawnShieldUntil: number;
   patrolMoveSeconds: number;
+  lastEmoteAt: number;
+  gadgetCooldowns: Record<TacticalGadgetKey, number>;
+
+  // 6-Minute Match Leaderboard / MVP Stats
+  matchEarned: number;
+  matchCropsStolen: number;
+  matchDuriansStolen: number;
+  matchThievesCaught: number;
+  matchHitsLanded: number;
+}
+
+interface ActiveMeatBait {
+  id: string;
+  ownerSocketId: string;
+  x: number;
+  z: number;
+  expiresAt: number;
+}
+
+interface ActiveSmokeCloud {
+  id: string;
+  ownerSocketId: string;
+  x: number;
+  z: number;
+  radius: number;
+  expiresAt: number;
+}
+
+interface ActiveDecoyClone {
+  id: string;
+  ownerSocketId: string;
+  ownerName: string;
+  modelFile: string;
+  x: number;
+  y: number;
+  z: number;
+  yaw: number;
+  isJumping: boolean;
+  jumpElapsed: number;
+  jumpCooldown: number;
+  expiresAt: number;
+}
+
+interface ActiveBearTrap {
+  id: string;
+  ownerSocketId: string;
+  ownerName: string;
+  x: number;
+  z: number;
+  expiresAt: number;
+}
+
+interface ActiveWhistleMark {
+  id: string;
+  targetId: string;
+  targetName: string;
+  x: number;
+  z: number;
+  expiresAt: number;
+  reason: 'whistle' | 'trap';
 }
 
 interface ServerBullet {
@@ -135,7 +209,24 @@ const GUARD_HIT_REWARD = 15;
 const GUARD_KILL_BASE_REWARD = 80;
 const GUARD_MELEE_STUN_SEC = 3.5;
 const TICK_MS = 50; // 20Hz authoritative physics/AI tick
-const BOT_BROADCAST_SEC = 0.08; // 12.5Hz bot sync packet (within 10-15Hz target!)
+const BOT_BROADCAST_SEC = 0.08; // 12.5Hz bot + tactical sync packet
+const MATCH_DURATION_SEC = 360; // 6-minute match!
+const MATCH_SUMMARY_SEC = 12; // 12s MVP celebration before next match
+const FIRST_EVENT_DELAY_SEC = 75; // First map event at 1m15s
+const NEXT_EVENT_INTERVAL_SEC = 125; // Dynamic event every ~2 min
+const GOLDEN_DURIAN_BASE_VALUE = 150;
+const GOLDEN_DURIAN_DURATION_SEC = 55;
+const BLOOD_MOON_DURATION_SEC = 60;
+const TRAP_ROOT_MS = 2500;
+const TRAP_DAMAGE = 10;
+
+const GADGET_COOLDOWNS_MS: Record<TacticalGadgetKey, number> = {
+  bait: 16_000,
+  smoke: 20_000,
+  clone: 24_000,
+  trap: 14_000,
+  whistle: 18_000,
+};
 
 function finiteOr(val: unknown, fallback: number): number {
   const n = Number(val);
@@ -170,6 +261,29 @@ export class GameRoom {
   private readonly bullets: ServerBullet[] = [];
   private readonly syncTimer: NodeJS.Timeout;
   private botBroadcastAccum = 0;
+
+  // Phase B: 6-Minute Match Loop + Dynamic Map Events + Tactical Gadgets
+  private matchNumber = 1;
+  private matchPhase: MatchPhase = 'playing';
+  private matchRemainingSec = MATCH_DURATION_SEC;
+  private matchTickAccum = 0;
+
+  private mapEvent: MapEventState = {
+    kind: 'none',
+    remainingSec: 0,
+    rewardMultiplier: 1,
+    wolfSpeedMultiplier: 1,
+    goldenDurian: null,
+  };
+  private nextEventInSec = FIRST_EVENT_DELAY_SEC;
+  private nextEventToggle: 'golden_durian' | 'blood_moon' = 'golden_durian';
+  private tacticalSeq = 1;
+
+  private readonly baits: ActiveMeatBait[] = [];
+  private readonly smokes: ActiveSmokeCloud[] = [];
+  private readonly clones: ActiveDecoyClone[] = [];
+  private readonly traps: ActiveBearTrap[] = [];
+  private readonly whistleMarks: ActiveWhistleMark[] = [];
 
   constructor(
     private readonly io: SocketIOServer,
@@ -454,12 +568,478 @@ export class GameRoom {
     return list;
   }
 
+  public getMatchState(): MatchStateSnapshot {
+    return {
+      matchNumber: this.matchNumber,
+      phase: this.matchPhase,
+      remainingSec: Math.max(0, Math.ceil(this.matchRemainingSec)),
+      durationSec: MATCH_DURATION_SEC,
+    };
+  }
+
+  public getMapEventState(): MapEventState {
+    return {
+      ...this.mapEvent,
+      remainingSec: Math.max(0, Math.ceil(this.mapEvent.remainingSec)),
+      goldenDurian: this.mapEvent.goldenDurian ? { ...this.mapEvent.goldenDurian } : null,
+    };
+  }
+
+  public getTacticalSnapshot(now = Date.now()): TacticalWorldSnapshot {
+    return {
+      baits: this.baits.map((b) => ({
+        id: b.id,
+        ownerSocketId: b.ownerSocketId,
+        x: Number(b.x.toFixed(2)),
+        z: Number(b.z.toFixed(2)),
+        remainingSec: Number(Math.max(0, (b.expiresAt - now) / 1000).toFixed(1)),
+      })),
+      smokes: this.smokes.map((s) => ({
+        id: s.id,
+        ownerSocketId: s.ownerSocketId,
+        x: Number(s.x.toFixed(2)),
+        z: Number(s.z.toFixed(2)),
+        radius: s.radius,
+        remainingSec: Number(Math.max(0, (s.expiresAt - now) / 1000).toFixed(1)),
+      })),
+      clones: this.clones.map((c) => ({
+        id: c.id,
+        ownerSocketId: c.ownerSocketId,
+        ownerName: c.ownerName,
+        modelFile: c.modelFile,
+        x: Number(c.x.toFixed(2)),
+        y: Number(c.y.toFixed(2)),
+        z: Number(c.z.toFixed(2)),
+        yaw: Number(c.yaw.toFixed(3)),
+        isJumping: c.isJumping,
+        remainingSec: Number(Math.max(0, (c.expiresAt - now) / 1000).toFixed(1)),
+      })),
+      traps: this.traps.map((t) => ({
+        id: t.id,
+        ownerSocketId: t.ownerSocketId,
+        x: Number(t.x.toFixed(2)),
+        z: Number(t.z.toFixed(2)),
+        remainingSec: Number(Math.max(0, (t.expiresAt - now) / 1000).toFixed(1)),
+      })),
+      whistleMarks: this.whistleMarks.map((m) => ({
+        id: m.id,
+        targetId: m.targetId,
+        targetName: m.targetName,
+        x: Number(m.x.toFixed(2)),
+        z: Number(m.z.toFixed(2)),
+        remainingSec: Number(Math.max(0, (m.expiresAt - now) / 1000).toFixed(1)),
+        reason: m.reason,
+      })),
+    };
+  }
+
+  private buildTacticalBotEnv(): TacticalBotEnvironment {
+    return {
+      wolfSpeedMult: this.mapEvent.wolfSpeedMultiplier,
+      baits: this.baits.map((b) => ({ x: b.x, z: b.z })),
+      smokes: this.smokes.map((s) => ({ x: s.x, z: s.z, radius: s.radius })),
+      clones: this.clones.map((c) => ({
+        id: c.id,
+        x: c.x,
+        y: c.y,
+        z: c.z,
+        yaw: c.yaw,
+      })),
+    };
+  }
+
+  private stepMatchAndEvents(dt: number, now: number): void {
+    this.matchRemainingSec -= dt;
+    this.matchTickAccum += dt;
+
+    if (this.matchPhase === 'playing') {
+      // Dynamic Map Event lifecycle
+      if (this.mapEvent.kind !== 'none') {
+        this.mapEvent.remainingSec -= dt;
+        if (this.mapEvent.remainingSec <= 0) {
+          this.mapEvent = {
+            kind: 'none',
+            remainingSec: 0,
+            rewardMultiplier: 1,
+            wolfSpeedMultiplier: 1,
+            goldenDurian: null,
+          };
+          this.nextEventInSec = NEXT_EVENT_INTERVAL_SEC;
+          this.io.to(this.socketRoomName).emit('event:state', this.getMapEventState());
+        }
+      } else {
+        this.nextEventInSec -= dt;
+        if (this.nextEventInSec <= 0 && this.matchRemainingSec > 25) {
+          this.triggerDynamicMapEvent();
+        }
+      }
+
+      if (this.matchRemainingSec <= 0) {
+        this.finishMatch(now);
+        return;
+      }
+    } else {
+      // Intermission summary phase -> start next 6-minute match!
+      if (this.matchRemainingSec <= 0) {
+        this.startNextMatch();
+        return;
+      }
+    }
+
+    if (this.matchTickAccum >= 1.0) {
+      this.matchTickAccum = 0;
+      this.io.to(this.socketRoomName).emit('match:state', this.getMatchState());
+      if (this.mapEvent.kind !== 'none') {
+        this.io.to(this.socketRoomName).emit('event:state', this.getMapEventState());
+      }
+    }
+  }
+
+  private pickGoldenDurianSpot(): { x: number; z: number } {
+    for (let attempt = 0; attempt < 25; attempt++) {
+      const x = (Math.random() - 0.5) * 26;
+      const z = (Math.random() - 0.5) * 26;
+      if (this.worldSim.isInSafeZone(x, z)) continue;
+      const probe = { x, y: 0, z };
+      this.worldSim.resolveCollision(probe, 0.9);
+      if (!this.worldSim.isInSafeZone(probe.x, probe.z)) {
+        return { x: Number(probe.x.toFixed(2)), z: Number(probe.z.toFixed(2)) };
+      }
+    }
+    return { x: 0, z: 0 };
+  }
+
+  private triggerDynamicMapEvent(): void {
+    const pick = this.nextEventToggle;
+    this.nextEventToggle = pick === 'golden_durian' ? 'blood_moon' : 'golden_durian';
+
+    if (pick === 'golden_durian') {
+      const spot = this.pickGoldenDurianSpot();
+      const id = `gd_${this.matchNumber}_${Date.now().toString(36)}`;
+      this.mapEvent = {
+        kind: 'golden_durian',
+        remainingSec: GOLDEN_DURIAN_DURATION_SEC,
+        rewardMultiplier: 1,
+        wolfSpeedMultiplier: 1,
+        goldenDurian: {
+          id,
+          x: spot.x,
+          z: spot.z,
+          value: GOLDEN_DURIAN_BASE_VALUE,
+        },
+      };
+      console.log(`[GameRoom:${this.roomCode}] 🌟 Event: Sầu Riêng Hoàng Kim at (${spot.x}, ${spot.z})`);
+    } else {
+      this.mapEvent = {
+        kind: 'blood_moon',
+        remainingSec: BLOOD_MOON_DURATION_SEC,
+        rewardMultiplier: 2,
+        wolfSpeedMultiplier: 1.35,
+        goldenDurian: null,
+      };
+      console.log(`[GameRoom:${this.roomCode}] 🩸 Event: Đêm Trăng Máu (60s, x2 thưởng, Sói +35% tốc)`);
+    }
+
+    this.io.to(this.socketRoomName).emit('event:state', this.getMapEventState());
+  }
+
+  private finishMatch(_now: number): void {
+    this.matchPhase = 'summary';
+    this.matchRemainingSec = MATCH_SUMMARY_SEC;
+    this.matchTickAccum = 0;
+
+    // Pick Thief MVP (Vua Đạo Chích) & Guard MVP (Khắc Tinh Của Trộm)
+    let bestThief: RoomPlayer | null = null;
+    let bestGuard: RoomPlayer | null = null;
+
+    for (const p of this.players.values()) {
+      if (p.role === 'thief') {
+        if (
+          !bestThief ||
+          p.matchEarned > bestThief.matchEarned ||
+          (p.matchEarned === bestThief.matchEarned &&
+            p.matchDuriansStolen > bestThief.matchDuriansStolen)
+        ) {
+          bestThief = p;
+        }
+      } else {
+        if (
+          !bestGuard ||
+          p.matchThievesCaught > bestGuard.matchThievesCaught ||
+          (p.matchThievesCaught === bestGuard.matchThievesCaught &&
+            p.matchEarned > bestGuard.matchEarned)
+        ) {
+          bestGuard = p;
+        }
+      }
+    }
+
+    const scoreboard: MatchScoreboardEntry[] = Array.from(this.players.values())
+      .map((p) => {
+        const isMvp = p === bestThief || p === bestGuard;
+        return {
+          username: p.username,
+          role: p.role,
+          moneyEarned: p.matchEarned,
+          highlightLabel:
+            p.role === 'thief'
+              ? `$${p.matchEarned} • ${p.matchDuriansStolen} Sầu · ${p.matchCropsStolen} nông sản`
+              : `${p.matchThievesCaught} Bắt • ${p.matchHitsLanded} Trúng • $${p.matchEarned}`,
+          isMvp,
+        };
+      })
+      .sort((a, b) => b.moneyEarned - a.moneyEarned)
+      .slice(0, 8);
+
+    const summary: MatchSummaryPayload = {
+      matchNumber: this.matchNumber,
+      roomCode: this.roomCode,
+      nextMatchInSec: MATCH_SUMMARY_SEC,
+      thiefMvp: bestThief
+        ? {
+            username: bestThief.username,
+            moneyEarned: bestThief.matchEarned,
+            duriansStolen: bestThief.matchDuriansStolen,
+            cropsStolen: bestThief.matchCropsStolen,
+            isGuest: bestThief.isGuest,
+          }
+        : null,
+      guardMvp: bestGuard
+        ? {
+            username: bestGuard.username,
+            thievesCaught: bestGuard.matchThievesCaught,
+            hitsLanded: bestGuard.matchHitsLanded,
+            moneyEarned: bestGuard.matchEarned,
+            isGuest: bestGuard.isGuest,
+          }
+        : null,
+      scoreboard,
+    };
+
+    // Persist weekly/monthly leaderboard entries for all registered players!
+    for (const p of this.players.values()) {
+      if (p.isGuest) continue;
+      const isMvp = p === bestThief || p === bestGuard;
+      void recordMatchLeaderboardEntry({
+        userId: p.userId,
+        username: p.username,
+        role: p.role,
+        moneyEarned: p.matchEarned,
+        duriansStolen: p.matchDuriansStolen,
+        thievesCaught: p.matchThievesCaught,
+        isMvp,
+      });
+    }
+
+    // Clear active event cleanly
+    this.mapEvent = {
+      kind: 'none',
+      remainingSec: 0,
+      rewardMultiplier: 1,
+      wolfSpeedMultiplier: 1,
+      goldenDurian: null,
+    };
+
+    this.io.to(this.socketRoomName).emit('match:state', this.getMatchState());
+    this.io.to(this.socketRoomName).emit('event:state', this.getMapEventState());
+    this.io.to(this.socketRoomName).emit('match:ended', summary);
+    console.log(
+      `[GameRoom:${this.roomCode}] 🏆 Match #${this.matchNumber} ended | Thief MVP=${bestThief?.username ?? '—'} | Guard MVP=${bestGuard?.username ?? '—'}`
+    );
+  }
+
+  private startNextMatch(): void {
+    this.matchNumber += 1;
+    this.matchPhase = 'playing';
+    this.matchRemainingSec = MATCH_DURATION_SEC;
+    this.matchTickAccum = 0;
+    this.nextEventInSec = FIRST_EVENT_DELAY_SEC;
+
+    this.baits.length = 0;
+    this.smokes.length = 0;
+    this.clones.length = 0;
+    this.traps.length = 0;
+    this.whistleMarks.length = 0;
+
+    for (const p of this.players.values()) {
+      p.matchEarned = 0;
+      p.matchCropsStolen = 0;
+      p.matchDuriansStolen = 0;
+      p.matchThievesCaught = 0;
+      p.matchHitsLanded = 0;
+    }
+
+    this.io.to(this.socketRoomName).emit('match:state', this.getMatchState());
+    this.io.to(this.socketRoomName).emit('event:state', this.getMapEventState());
+    this.io.to(this.socketRoomName).emit('room:tactical', this.getTacticalSnapshot());
+    this.io.to(this.socketRoomName).emit('match:started', {
+      matchNumber: this.matchNumber,
+      durationSec: MATCH_DURATION_SEC,
+    });
+  }
+
+  private stepTacticalWorld(dt: number, now: number): void {
+    // 1. Expire Baits & Smokes
+    for (let i = this.baits.length - 1; i >= 0; i--) {
+      if (now >= this.baits[i].expiresAt) this.baits.splice(i, 1);
+    }
+    for (let i = this.smokes.length - 1; i >= 0; i--) {
+      if (now >= this.smokes[i].expiresAt) this.smokes.splice(i, 1);
+    }
+
+    // 2. Advance Decoy Clones (sprint forward + vault 1.2m fences!)
+    for (let i = this.clones.length - 1; i >= 0; i--) {
+      const c = this.clones[i];
+      if (now >= c.expiresAt) {
+        this.clones.splice(i, 1);
+        continue;
+      }
+      if (c.jumpCooldown > 0) c.jumpCooldown = Math.max(0, c.jumpCooldown - dt);
+
+      const dirX = Math.sin(c.yaw);
+      const dirZ = Math.cos(c.yaw);
+      if (
+        !c.isJumping &&
+        c.jumpCooldown <= 0 &&
+        this.worldSim.isInteriorFenceAhead(c.x, c.z, dirX, dirZ, 0.95, 0.45)
+      ) {
+        c.isJumping = true;
+        c.jumpElapsed = 0;
+      }
+      if (c.isJumping) {
+        c.jumpElapsed += dt;
+        const u = Math.min(1, c.jumpElapsed / 0.45);
+        c.y = 4 * 1.72 * u * (1 - u);
+        if (u >= 1) {
+          c.y = 0;
+          c.isJumping = false;
+          c.jumpElapsed = 0;
+          c.jumpCooldown = 0.35;
+        }
+      }
+
+      const prevX = c.x;
+      const prevZ = c.z;
+      const speed = 7.6;
+      c.x += dirX * speed * dt;
+      c.z += dirZ * speed * dt;
+      this.worldSim.resolveCollision(c, 0.45);
+      // Bounce yaw smoothly if hitting map boundary or thick trunk
+      if (Math.hypot(c.x - prevX, c.z - prevZ) < speed * dt * 0.28) {
+        c.yaw += Math.PI * 0.65;
+      }
+    }
+
+    // 3. Check Bear Traps against Human Thieves & Bot Thieves!
+    for (let i = this.traps.length - 1; i >= 0; i--) {
+      const trap = this.traps[i];
+      if (now >= trap.expiresAt) {
+        this.traps.splice(i, 1);
+        continue;
+      }
+
+      let snapped = false;
+      for (const p of this.players.values()) {
+        if (p.role !== 'thief' || now < p.respawnShieldUntil) continue;
+        if (this.worldSim.isInSafeZone(p.state.x, p.state.z)) continue;
+        if (Math.hypot(p.state.x - trap.x, p.state.z - trap.z) <= 1.38) {
+          p.rootedUntil = Math.max(p.rootedUntil, now + TRAP_ROOT_MS);
+          void this.applyBotDamageToHumanThief(
+            p,
+            TRAP_DAMAGE,
+            'gun',
+            `Bẫy kẹp của ${trap.ownerName}`,
+            now
+          );
+          this.whistleMarks.push({
+            id: `mark_trap_${this.tacticalSeq++}`,
+            targetId: p.socketId,
+            targetName: p.username,
+            x: p.state.x,
+            z: p.state.z,
+            expiresAt: now + 4500,
+            reason: 'trap',
+          });
+          this.io.to(this.socketRoomName).emit('tactical:trap_triggered', {
+            trapId: trap.id,
+            victimSocketId: p.socketId,
+            victimName: p.username,
+            ownerName: trap.ownerName,
+            rootSec: TRAP_ROOT_MS / 1000,
+            x: trap.x,
+            z: trap.z,
+          });
+          snapped = true;
+          break;
+        }
+      }
+
+      if (!snapped) {
+        const bots = this.botEngine.getAliveThiefBots();
+        for (const tb of bots) {
+          if (Math.hypot(tb.x - trap.x, tb.z - trap.z) <= 1.38) {
+            this.botEngine.rootThiefBot(tb.id, TRAP_ROOT_MS / 1000);
+            this.botEngine.applyDamageToThiefBot(tb.id, TRAP_DAMAGE, trap.x, trap.z);
+            this.whistleMarks.push({
+              id: `mark_trap_${this.tacticalSeq++}`,
+              targetId: tb.id,
+              targetName: tb.name,
+              x: tb.x,
+              z: tb.z,
+              expiresAt: now + 4500,
+              reason: 'trap',
+            });
+            this.io.to(this.socketRoomName).emit('tactical:trap_triggered', {
+              trapId: trap.id,
+              victimSocketId: tb.id,
+              victimName: tb.name,
+              ownerName: trap.ownerName,
+              rootSec: TRAP_ROOT_MS / 1000,
+              x: trap.x,
+              z: trap.z,
+            });
+            snapped = true;
+            break;
+          }
+        }
+      }
+
+      if (snapped) {
+        this.traps.splice(i, 1);
+      }
+    }
+
+    // 4. Update Live-Tracking Whistle & Trap Marks!
+    for (let i = this.whistleMarks.length - 1; i >= 0; i--) {
+      const m = this.whistleMarks[i];
+      if (now >= m.expiresAt) {
+        this.whistleMarks.splice(i, 1);
+        continue;
+      }
+      const human = this.players.get(m.targetId);
+      if (human) {
+        m.x = human.state.x;
+        m.z = human.state.z;
+      } else {
+        const bot = this.botEngine.getThiefBotById(m.targetId);
+        if (bot && bot.fsmState !== 'DEAD') {
+          m.x = bot.x;
+          m.z = bot.z;
+        }
+      }
+    }
+  }
+
   private stepTick(dt: number): void {
     if (this.players.size === 0) return; // Zero CPU idle cost on Render when room is empty!
     const now = Date.now();
-    const humans = this.buildHumanActorViews(now);
+    this.stepMatchAndEvents(dt, now);
+    this.stepTacticalWorld(dt, now);
 
-    this.botEngine.step(dt, humans);
+    const humans = this.buildHumanActorViews(now);
+    const tacticalEnv = this.buildTacticalBotEnv();
+
+    this.botEngine.step(dt, humans, tacticalEnv);
     this.stepServerBullets(dt, now);
     this.broadcastRoomPlayers(now);
 
@@ -468,6 +1048,7 @@ export class GameRoom {
       this.botBroadcastAccum = 0;
       const botsSnapshot: RoomBotsSnapshot = this.botEngine.getSnapshot();
       this.io.to(this.socketRoomName).emit('room:bots', botsSnapshot);
+      this.io.to(this.socketRoomName).emit('room:tactical', this.getTacticalSnapshot(now));
     }
   }
 
@@ -488,6 +1069,7 @@ export class GameRoom {
 
       let hitHuman: RoomPlayer | null = null;
       let hitBotThiefId: string | null = null;
+      let hitCloneIdx = -1;
       let stopped = false;
 
       for (let s = 0; s < subSteps; s++) {
@@ -505,6 +1087,19 @@ export class GameRoom {
           stopped = true;
           break;
         }
+
+        // 0. Check Decoy Clones (shoots decoy -> explodes in smoke with hilarious taunt!)
+        for (let ci = 0; ci < this.clones.length; ci++) {
+          const c = this.clones[ci];
+          const dx = b.x - c.x;
+          const dz = b.z - c.z;
+          const dy = b.y - (c.y + 1.0);
+          if (dx * dx + dz * dz <= 0.95 * 0.95 && Math.abs(dy) <= 1.3) {
+            hitCloneIdx = ci;
+            break;
+          }
+        }
+        if (hitCloneIdx >= 0) break;
 
         // 1. Check Human Thieves
         for (const candidate of this.players.values()) {
@@ -530,7 +1125,18 @@ export class GameRoom {
         }
       }
 
-      if (hitHuman) {
+      if (hitCloneIdx >= 0) {
+        this.bullets.splice(i, 1);
+        const popped = this.clones.splice(hitCloneIdx, 1)[0];
+        this.io.to(this.socketRoomName).emit('tactical:clone_popped', {
+          cloneId: popped.id,
+          ownerName: popped.ownerName,
+          shooterName: b.shooterName,
+          x: popped.x,
+          z: popped.z,
+          taunt: '💨 Lêu lêu! Trúng ảnh phân thân rồi!',
+        });
+      } else if (hitHuman) {
         this.bullets.splice(i, 1);
         if (b.shooterSocketId) {
           const shooter = this.players.get(b.shooterSocketId);
@@ -635,16 +1241,23 @@ export class GameRoom {
     const res = this.botEngine.applyDamageToThiefBot(botId, rawDamage, attackerX, attackerZ);
     if (!res) return;
 
-    guard.guardProfile.money += GUARD_HIT_REWARD;
+    const mult = this.mapEvent.rewardMultiplier;
+    const hitReward = Math.round(GUARD_HIT_REWARD * mult);
+
+    guard.guardProfile.money += hitReward;
     guard.guardProfile.stats.hitsLanded += 1;
-    guard.guardProfile.stats.totalEarned += GUARD_HIT_REWARD;
+    guard.guardProfile.stats.totalEarned += hitReward;
+    guard.matchHitsLanded += 1;
+    guard.matchEarned += hitReward;
 
     let killBonus = 0;
     if (res.killed) {
-      killBonus = GUARD_KILL_BASE_REWARD + res.droppedValue;
+      killBonus = Math.round(GUARD_KILL_BASE_REWARD * mult) + res.droppedValue;
       guard.guardProfile.money += killBonus;
       guard.guardProfile.stats.thievesCaught += 1;
       guard.guardProfile.stats.totalEarned += killBonus;
+      guard.matchThievesCaught += 1;
+      guard.matchEarned += killBonus;
     }
 
     guard.socket.emit('pvp:hit', {
@@ -656,9 +1269,9 @@ export class GameRoom {
       appliedDamage: res.appliedDamage,
       remainingHp: res.remainingHp,
       killed: res.killed,
-      hitReward: GUARD_HIT_REWARD,
+      hitReward,
       killBonus,
-      totalGuardReward: GUARD_HIT_REWARD + killBonus,
+      totalGuardReward: hitReward + killBonus,
       dropped: res.dropped,
       totalDropped: res.totalDropped,
       droppedValue: res.droppedValue,
@@ -671,7 +1284,7 @@ export class GameRoom {
         guardName: guard.username,
         thiefName: res.botName,
         source,
-        totalReward: GUARD_HIT_REWARD + killBonus,
+        totalReward: hitReward + killBonus,
         droppedValue: res.droppedValue,
       });
     }
@@ -705,9 +1318,14 @@ export class GameRoom {
     thief.lastPvpHitAt = now;
     thief.state.hp = Math.max(0, thief.state.hp - appliedDamage);
 
-    guard.guardProfile.money += GUARD_HIT_REWARD;
+    const mult = this.mapEvent.rewardMultiplier;
+    const hitReward = Math.round(GUARD_HIT_REWARD * mult);
+
+    guard.guardProfile.money += hitReward;
     guard.guardProfile.stats.hitsLanded += 1;
-    guard.guardProfile.stats.totalEarned += GUARD_HIT_REWARD;
+    guard.guardProfile.stats.totalEarned += hitReward;
+    guard.matchHitsLanded += 1;
+    guard.matchEarned += hitReward;
 
     const killed = thief.state.hp <= 0;
     let killBonus = 0;
@@ -721,10 +1339,12 @@ export class GameRoom {
       totalDropped = dropRes.totalDropped;
       droppedValue = dropRes.droppedValue;
 
-      killBonus = GUARD_KILL_BASE_REWARD + droppedValue;
+      killBonus = Math.round(GUARD_KILL_BASE_REWARD * mult) + droppedValue;
       guard.guardProfile.money += killBonus;
       guard.guardProfile.stats.thievesCaught += 1;
       guard.guardProfile.stats.totalEarned += killBonus;
+      guard.matchThievesCaught += 1;
+      guard.matchEarned += killBonus;
 
       thief.thiefProfile.stats.timesCaught += 1;
       thief.state.hp = thief.state.maxHp;
@@ -740,9 +1360,9 @@ export class GameRoom {
       appliedDamage,
       remainingHp: thief.state.hp,
       killed,
-      hitReward: GUARD_HIT_REWARD,
+      hitReward,
       killBonus,
-      totalGuardReward: GUARD_HIT_REWARD + killBonus,
+      totalGuardReward: hitReward + killBonus,
       dropped,
       totalDropped,
       droppedValue,
@@ -758,7 +1378,7 @@ export class GameRoom {
         guardName: guard.username,
         thiefName: thief.username,
         source,
-        totalReward: GUARD_HIT_REWARD + killBonus,
+        totalReward: hitReward + killBonus,
         droppedValue,
       });
     }
@@ -890,9 +1510,17 @@ export class GameRoom {
       lastDogBiteAt: 0,
       lastPvpHitAt: 0,
       stunnedUntil: 0,
+      rootedUntil: 0,
       dogStunnedUntil: 0,
       respawnShieldUntil: now + 2000,
       patrolMoveSeconds: 0,
+      lastEmoteAt: 0,
+      gadgetCooldowns: { bait: 0, smoke: 0, clone: 0, trap: 0, whistle: 0 },
+      matchEarned: 0,
+      matchCropsStolen: 0,
+      matchDuriansStolen: 0,
+      matchThievesCaught: 0,
+      matchHitsLanded: 0,
     };
 
     this.players.set(socket.id, roomPlayer);
@@ -925,6 +1553,9 @@ export class GameRoom {
       guardOnlineCount,
       roster,
       bots: botsSnapshot,
+      matchState: this.getMatchState(),
+      mapEvent: this.getMapEventState(),
+      tactical: this.getTacticalSnapshot(now),
     });
 
     socket.to(this.socketRoomName).emit('player:joined', {
@@ -953,13 +1584,15 @@ export class GameRoom {
     p.lastStateAt = now;
 
     const isStunned = now < p.stunnedUntil;
-    const nextX = isStunned
+    const isRooted = now < p.rootedUntil;
+    const lockedMove = isStunned || isRooted;
+    const nextX = lockedMove
       ? p.state.x
       : Math.max(-78, Math.min(78, finiteOr(raw.x, p.state.x)));
-    const nextY = isStunned
+    const nextY = lockedMove
       ? 0
       : Math.max(0, Math.min(6, finiteOr(raw.y, p.state.y)));
-    const nextZ = isStunned
+    const nextZ = lockedMove
       ? p.state.z
       : Math.max(-78, Math.min(78, finiteOr(raw.z, p.state.z)));
     const movedDist = Math.hypot(nextX - p.state.x, nextZ - p.state.z);
@@ -1146,6 +1779,8 @@ export class GameRoom {
     if (this.getInventoryUsed(p.thiefInventory) < cap) {
       p.thiefInventory[cropType] += 1;
       p.thiefProfile.stats.cropsStolen += 1;
+      p.matchCropsStolen += 1;
+      if (cropType === 'durian') p.matchDuriansStolen += 1;
     }
 
     this.markCropHarvested(cropId, socket.id, p.username, socket);
@@ -1355,8 +1990,11 @@ export class GameRoom {
       return;
     }
 
+    const mult = this.mapEvent.rewardMultiplier;
+    earned = Math.round(earned * mult);
     p.thiefProfile.money += earned;
     p.thiefProfile.stats.totalEarned += earned;
+    p.matchEarned += earned;
 
     try {
       await savePlayerProfile(
@@ -1512,9 +2150,252 @@ export class GameRoom {
     }
   }
 
+  // =========================================================================
+  // PHASE B: GOLDEN DURIAN EVENT, TACTICAL GADGETS & QUICK-CHAT / EMOTES
+  // =========================================================================
+
+  public async handleClaimGoldenDurian(
+    socketId: string,
+    ack?: (res: { ok: boolean; error?: string; reward?: number; profile?: ThiefProfile }) => void
+  ): Promise<void> {
+    const p = this.players.get(socketId);
+    if (!p || p.role !== 'thief') {
+      ack?.({ ok: false, error: 'Chỉ Phe Ăn Trộm mới hái được Sầu Riêng Hoàng Kim!' });
+      return;
+    }
+    const gd = this.mapEvent.goldenDurian;
+    if (this.mapEvent.kind !== 'golden_durian' || !gd) {
+      ack?.({ ok: false, error: 'Sầu Riêng Hoàng Kim đã bị người khác giật mất!' });
+      return;
+    }
+    const dist = Math.hypot(p.state.x - gd.x, p.state.z - gd.z);
+    if (dist > 4.8) {
+      ack?.({ ok: false, error: 'Hãy lại gần Sầu Riêng Hoàng Kim hơn!' });
+      return;
+    }
+
+    const reward = Math.round(gd.value * this.mapEvent.rewardMultiplier);
+    p.thiefProfile.money += reward;
+    p.thiefProfile.stats.totalEarned += reward;
+    p.thiefProfile.stats.cropsStolen += 1;
+    p.matchEarned += reward;
+    p.matchCropsStolen += 1;
+    p.matchDuriansStolen += 1;
+
+    this.mapEvent = {
+      kind: 'none',
+      remainingSec: 0,
+      rewardMultiplier: 1,
+      wolfSpeedMultiplier: 1,
+      goldenDurian: null,
+    };
+    this.nextEventInSec = NEXT_EVENT_INTERVAL_SEC;
+
+    await savePlayerProfile(
+      p.userId,
+      'thief',
+      p.thiefProfile.money,
+      p.thiefProfile.upgrades,
+      p.thiefProfile.stats
+    ).catch(() => {});
+
+    this.io.to(this.socketRoomName).emit('event:claimed', {
+      winnerSocketId: p.socketId,
+      winnerName: p.username,
+      reward,
+      x: gd.x,
+      z: gd.z,
+    });
+    this.io.to(this.socketRoomName).emit('event:state', this.getMapEventState());
+    ack?.({ ok: true, reward, profile: p.thiefProfile });
+  }
+
+  public handleTacticalUse(
+    socket: Socket,
+    payload: { gadget?: TacticalGadgetKey; dirX?: number; dirZ?: number } | undefined,
+    ack?: (res: { ok: boolean; error?: string; cooldownSec?: number }) => void
+  ): void {
+    const p = this.players.get(socket.id);
+    if (!p || !payload?.gadget) {
+      ack?.({ ok: false, error: 'Kỹ năng không hợp lệ.' });
+      return;
+    }
+
+    const g = payload.gadget;
+    const now = Date.now();
+    if (now < p.stunnedUntil) {
+      ack?.({ ok: false, error: 'Đang bị choáng — không thể dùng vật phẩm!' });
+      return;
+    }
+
+    const thiefGadgets: TacticalGadgetKey[] = ['bait', 'smoke', 'clone'];
+    const guardGadgets: TacticalGadgetKey[] = ['trap', 'whistle'];
+    if (p.role === 'thief' && !thiefGadgets.includes(g)) {
+      ack?.({ ok: false, error: 'Vật phẩm này chỉ dành cho Phe Ăn Trộm.' });
+      return;
+    }
+    if (p.role === 'guard' && !guardGadgets.includes(g)) {
+      ack?.({ ok: false, error: 'Vật phẩm này chỉ dành cho Phe Bảo Vệ.' });
+      return;
+    }
+
+    const readyAt = p.gadgetCooldowns[g] ?? 0;
+    if (now < readyAt) {
+      const rem = Math.ceil((readyAt - now) / 1000);
+      ack?.({ ok: false, error: `Đang hồi chiêu (${rem}s)...` });
+      return;
+    }
+
+    const rawDx = finiteOr(payload.dirX, Math.sin(p.state.yaw));
+    const rawDz = finiteOr(payload.dirZ, Math.cos(p.state.yaw));
+    const len = Math.hypot(rawDx, rawDz) || 1;
+    const fwdX = rawDx / len;
+    const fwdZ = rawDz / len;
+
+    const cdMs = GADGET_COOLDOWNS_MS[g];
+    p.gadgetCooldowns[g] = now + cdMs;
+
+    if (g === 'bait') {
+      const tx = Math.max(-75, Math.min(75, p.state.x + fwdX * 4.8));
+      const tz = Math.max(-75, Math.min(75, p.state.z + fwdZ * 4.8));
+      this.baits.push({
+        id: `bait_${this.tacticalSeq++}`,
+        ownerSocketId: p.socketId,
+        x: tx,
+        z: tz,
+        expiresAt: now + 4500,
+      });
+    } else if (g === 'smoke') {
+      const tx = Math.max(-75, Math.min(75, p.state.x + fwdX * 1.8));
+      const tz = Math.max(-75, Math.min(75, p.state.z + fwdZ * 1.8));
+      this.smokes.push({
+        id: `smoke_${this.tacticalSeq++}`,
+        ownerSocketId: p.socketId,
+        x: tx,
+        z: tz,
+        radius: 6.5,
+        expiresAt: now + 6500,
+      });
+    } else if (g === 'clone') {
+      const cx = Math.max(-75, Math.min(75, p.state.x + fwdX * 0.7));
+      const cz = Math.max(-75, Math.min(75, p.state.z + fwdZ * 0.7));
+      this.clones.push({
+        id: `clone_${this.tacticalSeq++}`,
+        ownerSocketId: p.socketId,
+        ownerName: p.username,
+        modelFile: p.characterModel,
+        x: cx,
+        y: 0,
+        z: cz,
+        yaw: Math.atan2(fwdX, fwdZ),
+        isJumping: false,
+        jumpElapsed: 0,
+        jumpCooldown: 0,
+        expiresAt: now + 7000,
+      });
+    } else if (g === 'trap') {
+      if (this.worldSim.isInSafeZone(p.state.x, p.state.z)) {
+        p.gadgetCooldowns[g] = 0;
+        ack?.({ ok: false, error: 'Không thể đặt bẫy trong Khu An Toàn!' });
+        return;
+      }
+      // Keep max 3 active bear traps per Guard (oldest auto-replaced)
+      const owned = this.traps.filter((t) => t.ownerSocketId === p.socketId);
+      if (owned.length >= 3) {
+        const oldestIdx = this.traps.findIndex((t) => t.id === owned[0].id);
+        if (oldestIdx >= 0) this.traps.splice(oldestIdx, 1);
+      }
+      this.traps.push({
+        id: `trap_${this.tacticalSeq++}`,
+        ownerSocketId: p.socketId,
+        ownerName: p.username,
+        x: p.state.x,
+        z: p.state.z,
+        expiresAt: now + 60_000,
+      });
+    } else if (g === 'whistle') {
+      // Scan nearest Thief (Human or Bot Thief!) within 55m & mark for ALL Guards for 5s!
+      let bestTarget: { id: string; name: string; x: number; z: number; dist: number } | null = null;
+      for (const cand of this.players.values()) {
+        if (cand.role !== 'thief') continue;
+        if (this.worldSim.isInSafeZone(cand.state.x, cand.state.z)) continue;
+        const d = Math.hypot(cand.state.x - p.state.x, cand.state.z - p.state.z);
+        if (d <= 55 && (!bestTarget || d < bestTarget.dist)) {
+          bestTarget = { id: cand.socketId, name: cand.username, x: cand.state.x, z: cand.state.z, dist: d };
+        }
+      }
+      for (const tb of this.botEngine.getAliveThiefBots()) {
+        if (this.worldSim.isInSafeZone(tb.x, tb.z)) continue;
+        const d = Math.hypot(tb.x - p.state.x, tb.z - p.state.z);
+        if (d <= 55 && (!bestTarget || d < bestTarget.dist)) {
+          bestTarget = { id: tb.id, name: tb.name, x: tb.x, z: tb.z, dist: d };
+        }
+      }
+
+      if (bestTarget) {
+        this.whistleMarks.push({
+          id: `mark_wh_${this.tacticalSeq++}`,
+          targetId: bestTarget.id,
+          targetName: bestTarget.name,
+          x: bestTarget.x,
+          z: bestTarget.z,
+          expiresAt: now + 5000,
+          reason: 'whistle',
+        });
+      }
+      this.io.to(this.socketRoomName).emit('tactical:whistle', {
+        guardName: p.username,
+        foundTargetName: bestTarget?.name ?? null,
+        x: bestTarget?.x ?? p.state.x,
+        z: bestTarget?.z ?? p.state.z,
+      });
+    }
+
+    this.io.to(this.socketRoomName).emit('room:tactical', this.getTacticalSnapshot(now));
+    ack?.({ ok: true, cooldownSec: Math.round(cdMs / 1000) });
+  }
+
+  public handleEmote(
+    socket: Socket,
+    payload: { emoteId?: string } | undefined
+  ): void {
+    const p = this.players.get(socket.id);
+    if (!p || !payload?.emoteId) return;
+    const key = payload.emoteId as EmotePresetId;
+    const preset = EMOTE_PRESETS[key];
+    if (!preset) return;
+
+    const now = Date.now();
+    if (now - p.lastEmoteAt < 1400) return;
+    p.lastEmoteAt = now;
+
+    this.io.to(this.socketRoomName).emit('chat:emote', {
+      senderSocketId: p.socketId,
+      senderName: p.username,
+      role: p.role,
+      emoteId: key,
+      text: preset.text,
+      x: Number(p.state.x.toFixed(2)),
+      z: Number(p.state.z.toFixed(2)),
+      danceSec: preset.danceSec,
+    });
+  }
+
   public removePlayer(socketId: string): void {
     const p = this.players.get(socketId);
     if (!p) return;
+
+    if (!p.isGuest && (p.matchEarned > 0 || p.matchThievesCaught > 0 || p.matchDuriansStolen > 0)) {
+      void recordMatchLeaderboardEntry({
+        userId: p.userId,
+        username: p.username,
+        role: p.role,
+        moneyEarned: p.matchEarned,
+        duriansStolen: p.matchDuriansStolen,
+        thievesCaught: p.matchThievesCaught,
+        isMvp: false,
+      });
+    }
 
     if (p.role === 'thief') {
       void savePlayerProfile(

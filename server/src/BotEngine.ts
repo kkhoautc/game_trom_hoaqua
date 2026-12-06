@@ -226,11 +226,20 @@ interface ThiefBot {
   isHiddenInBush: boolean;
   isHarvesting: boolean;
   harvestNoiseRadius: number;
+  rootTimer: number;
+}
+
+export interface TacticalBotEnvironment {
+  wolfSpeedMult: number;
+  baits: Array<{ x: number; z: number }>;
+  smokes: Array<{ x: number; z: number; radius: number }>;
+  clones: Array<{ id: string; x: number; y: number; z: number; yaw: number }>;
 }
 
 interface TargetCandidate {
   id: string;
   isHuman: boolean;
+  isClone?: boolean;
   x: number;
   y: number;
   z: number;
@@ -487,6 +496,7 @@ export class BotEngine {
       isHiddenInBush: false,
       isHarvesting: false,
       harvestNoiseRadius: 11,
+      rootTimer: 0,
     };
     this.pickCropTarget(bot);
     this.thiefBots.set(id, bot);
@@ -605,6 +615,25 @@ export class BotEngine {
 
   public getThiefBotById(id: string): ThiefBot | undefined {
     return this.thiefBots.get(id);
+  }
+
+  public getAliveThiefBots(): Array<{ id: string; name: string; x: number; z: number }> {
+    const out: Array<{ id: string; name: string; x: number; z: number }> = [];
+    for (const tb of this.thiefBots.values()) {
+      if (tb.fsmState === 'DEAD') continue;
+      out.push({ id: tb.id, name: tb.name, x: tb.x, z: tb.z });
+    }
+    return out;
+  }
+
+  public rootThiefBot(botId: string, durationSec: number): boolean {
+    const tb = this.thiefBots.get(botId);
+    if (!tb || tb.fsmState === 'DEAD') return false;
+    tb.rootTimer = Math.max(tb.rootTimer, durationSec);
+    tb.isMoving = false;
+    tb.isSprinting = false;
+    tb.isHarvesting = false;
+    return true;
   }
 
   public applyDamageToThiefBot(
@@ -742,10 +771,14 @@ export class BotEngine {
   // MAIN AI TICK (20Hz on Server)
   // =========================================================================
 
-  public step(dt: number, humans: HumanActorView[]): void {
+  public step(
+    dt: number,
+    humans: HumanActorView[],
+    env?: TacticalBotEnvironment
+  ): void {
     this.stepThiefBots(dt, humans);
-    this.stepGuardBots(dt, humans);
-    this.stepWolfBots(dt, humans);
+    this.stepGuardBots(dt, humans, env);
+    this.stepWolfBots(dt, humans, env);
   }
 
   private moveWithFenceVault(
@@ -936,6 +969,16 @@ export class BotEngine {
         continue;
       }
 
+      if (tb.rootTimer > 0) {
+        tb.rootTimer = Math.max(0, tb.rootTimer - dt);
+        tb.isMoving = false;
+        tb.isSprinting = false;
+        tb.isHarvesting = false;
+        tb.y = 0;
+        tb.isJumping = false;
+        continue;
+      }
+
       const threat = this.findNearestGuardThreat(tb.x, tb.z, humans);
       const inSafe = this.world.isInSafeZone(tb.x, tb.z);
 
@@ -1073,7 +1116,20 @@ export class BotEngine {
 
   // ---------- 2. BOT GUARD AI (Cow.gltf) — HUNTS BOTH HUMAN THIEVES & BOT THIEVES! ----------
 
-  private collectThiefTargets(humans: HumanActorView[]): TargetCandidate[] {
+  private isInsideSmoke(x: number, z: number, env?: TacticalBotEnvironment): boolean {
+    if (!env || env.smokes.length === 0) return false;
+    for (const s of env.smokes) {
+      const dx = x - s.x;
+      const dz = z - s.z;
+      if (dx * dx + dz * dz <= s.radius * s.radius) return true;
+    }
+    return false;
+  }
+
+  private collectThiefTargets(
+    humans: HumanActorView[],
+    env?: TacticalBotEnvironment
+  ): TargetCandidate[] {
     const out: TargetCandidate[] = [];
     for (const h of humans) {
       if (h.role !== 'thief' || h.respawnShieldActive) continue;
@@ -1083,7 +1139,7 @@ export class BotEngine {
         x: h.x,
         y: h.y,
         z: h.z,
-        isHiddenInBush: h.isHiddenInBush,
+        isHiddenInBush: h.isHiddenInBush || this.isInsideSmoke(h.x, h.z, env),
         isFlashlightOn: h.isFlashlightOn,
         isHarvesting: h.isHarvesting,
         harvestNoiseRadius: h.harvestNoiseRadius,
@@ -1098,12 +1154,30 @@ export class BotEngine {
         x: tb.x,
         y: tb.y,
         z: tb.z,
-        isHiddenInBush: tb.isHiddenInBush,
+        isHiddenInBush: tb.isHiddenInBush || this.isInsideSmoke(tb.x, tb.z, env),
         isFlashlightOn: tb.isFlashlightOn,
         isHarvesting: tb.isHarvesting,
         harvestNoiseRadius: tb.harvestNoiseRadius,
         inSafeZone: this.world.isInSafeZone(tb.x, tb.z),
       });
+    }
+    // Decoy Clones attract Cow Guards & Wolves exactly like real visible Thieves!
+    if (env && env.clones.length > 0) {
+      for (const c of env.clones) {
+        out.push({
+          id: c.id,
+          isHuman: false,
+          isClone: true,
+          x: c.x,
+          y: c.y,
+          z: c.z,
+          isHiddenInBush: false,
+          isFlashlightOn: true,
+          isHarvesting: false,
+          harvestNoiseRadius: 12,
+          inSafeZone: this.world.isInSafeZone(c.x, c.z),
+        });
+      }
     }
     return out;
   }
@@ -1150,8 +1224,12 @@ export class BotEngine {
     return best ? { target: best.target, reason: best.reason } : null;
   }
 
-  private stepGuardBots(dt: number, humans: HumanActorView[]): void {
-    const targets = this.collectThiefTargets(humans);
+  private stepGuardBots(
+    dt: number,
+    humans: HumanActorView[],
+    env?: TacticalBotEnvironment
+  ): void {
+    const targets = this.collectThiefTargets(humans, env);
     const targetById = new Map(targets.map((t) => [t.id, t]));
 
     for (const g of this.guardBots.values()) {
@@ -1282,9 +1360,14 @@ export class BotEngine {
 
   // ---------- 3. BOT WOLF AI (Wolf.gltf — 2x Speed, Sniffs THROUGH BUSHES!) ----------
 
-  private stepWolfBots(dt: number, humans: HumanActorView[]): void {
-    const targets = this.collectThiefTargets(humans);
+  private stepWolfBots(
+    dt: number,
+    humans: HumanActorView[],
+    env?: TacticalBotEnvironment
+  ): void {
+    const targets = this.collectThiefTargets(humans, env);
     const targetById = new Map(targets.map((t) => [t.id, t]));
+    const wolfSpeedMult = env?.wolfSpeedMult ?? 1.0;
 
     for (const w of this.wolfBots.values()) {
       const master = this.guardBots.get(w.masterId);
@@ -1292,6 +1375,35 @@ export class BotEngine {
 
       if (w.biteCooldown > 0) w.biteCooldown = Math.max(0, w.biteCooldown - dt);
       if (w.barkCooldown > 0) w.barkCooldown = Math.max(0, w.barkCooldown - dt);
+
+      // Meat Bait distraction: pulls ALL nearby Wolves within 22m to chew the meat for 4s!
+      if (w.state !== 'STUNNED' && env && env.baits.length > 0) {
+        let nearestBait: { x: number; z: number; dist: number } | null = null;
+        for (const b of env.baits) {
+          const db = Math.hypot(b.x - w.x, b.z - w.z);
+          if (db <= 22.0 && (!nearestBait || db < nearestBait.dist)) {
+            nearestBait = { x: b.x, z: b.z, dist: db };
+          }
+        }
+        if (nearestBait) {
+          w.state = 'CHASE';
+          w.targetId = null;
+          if (nearestBait.dist > 0.9 || w.isJumping) {
+            this.moveWithFenceVault(
+              w,
+              nearestBait.x,
+              nearestBait.z,
+              master.chaseSpeed * 1.75 * wolfSpeedMult,
+              dt,
+              0.36,
+              1.45,
+              0.36,
+              true
+            );
+          }
+          continue;
+        }
+      }
 
       // Find nearest Thief within sniff range (IGNORES isHiddenInBush — wolves smell through bushes!)
       let sniffed: TargetCandidate | null = null;
@@ -1359,12 +1471,12 @@ export class BotEngine {
 
           const d = Math.hypot(target.x - w.x, target.z - w.z);
           if (d > 1.1 || w.isJumping) {
-            // 2x Guard chase speed (~11.8 m/s)!
+            // 2x Guard chase speed (~11.8 m/s), +35% faster during Blood Moon!
             this.moveWithFenceVault(
               w,
               target.x,
               target.z,
-              master.chaseSpeed * 1.95,
+              master.chaseSpeed * 1.95 * wolfSpeedMult,
               dt,
               0.36,
               1.45,
@@ -1374,7 +1486,9 @@ export class BotEngine {
           }
           if (!w.isJumping && d <= WOLF_BITE_RANGE && w.biteCooldown <= 0) {
             w.biteCooldown = 1.25;
-            if (target.isHuman) {
+            if (target.isClone) {
+              // Wolf chomped the Decoy Clone!
+            } else if (target.isHuman) {
               this.callbacks.onBotWolfBiteHuman(w.id, target.id, 15);
             } else {
               this.applyDamageToThiefBot(target.id, 15, w.x, w.z);

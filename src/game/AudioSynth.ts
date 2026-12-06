@@ -681,4 +681,228 @@ export class AudioSynth {
       osc.stop(ct + 0.2);
     });
   }
+
+  // =========================================================================
+  // PHASE B SFX: MAP EVENTS, TACTICAL GADGETS & FUNNY EMOTES
+  // =========================================================================
+
+  /** Magical golden chime when Golden Durian ($150) spawns or is claimed */
+  public playGoldenDurianChime(): void {
+    const r = this.ready();
+    if (!r) return;
+    const { ctx, out } = r;
+    const t0 = ctx.currentTime + 0.01;
+    const notes = [523.25, 659.25, 783.99, 1046.5, 1318.5];
+    notes.forEach((f, idx) => {
+      const t = t0 + idx * 0.07;
+      const osc = ctx.createOscillator();
+      osc.type = 'triangle';
+      osc.frequency.setValueAtTime(f, t);
+      const g = ctx.createGain();
+      g.gain.setValueAtTime(0.0001, t);
+      g.gain.linearRampToValueAtTime(0.32, t + 0.012);
+      g.gain.exponentialRampToValueAtTime(0.001, t + 0.34);
+      osc.connect(g);
+      g.connect(out);
+      osc.start(t);
+      osc.stop(t + 0.36);
+    });
+  }
+
+  /** Eerie low crimson horn + wolf howl when Blood Moon activates */
+  public playBloodMoonHowl(): void {
+    const r = this.ready();
+    if (!r) return;
+    const { ctx, out } = r;
+    const t = ctx.currentTime + 0.01;
+
+    // Deep ominous bass drone
+    const horn = ctx.createOscillator();
+    horn.type = 'sawtooth';
+    horn.frequency.setValueAtTime(92, t);
+    horn.frequency.exponentialRampToValueAtTime(72, t + 0.9);
+    const lp = ctx.createBiquadFilter();
+    lp.type = 'lowpass';
+    lp.frequency.setValueAtTime(340, t);
+    const hg = ctx.createGain();
+    hg.gain.setValueAtTime(0.0001, t);
+    hg.gain.linearRampToValueAtTime(0.36, t + 0.14);
+    hg.gain.exponentialRampToValueAtTime(0.001, t + 0.95);
+    horn.connect(lp);
+    lp.connect(hg);
+    hg.connect(out);
+    horn.start(t);
+    horn.stop(t + 1.0);
+
+    // Rising wolf howl sweep
+    const howl = ctx.createOscillator();
+    howl.type = 'triangle';
+    howl.frequency.setValueAtTime(280, t + 0.12);
+    howl.frequency.exponentialRampToValueAtTime(560, t + 0.45);
+    howl.frequency.exponentialRampToValueAtTime(390, t + 0.95);
+    const wg = ctx.createGain();
+    wg.gain.setValueAtTime(0.0001, t + 0.12);
+    wg.gain.linearRampToValueAtTime(0.28, t + 0.28);
+    wg.gain.exponentialRampToValueAtTime(0.001, t + 0.98);
+    howl.connect(wg);
+    wg.connect(out);
+    howl.start(t + 0.12);
+    howl.stop(t + 1.02);
+  }
+
+  /** Soft billowing poof for Smoke Bomb or Decoy Clone pop */
+  public playSmokePoof(): void {
+    const r = this.ready();
+    if (!r || !this.noiseBuffer) return;
+    const { ctx, out } = r;
+    const t = ctx.currentTime + 0.005;
+
+    const noise = ctx.createBufferSource();
+    noise.buffer = this.noiseBuffer;
+    const bp = ctx.createBiquadFilter();
+    bp.type = 'lowpass';
+    bp.frequency.setValueAtTime(1400, t);
+    bp.frequency.exponentialRampToValueAtTime(260, t + 0.35);
+    const ng = ctx.createGain();
+    ng.gain.setValueAtTime(0.0001, t);
+    ng.gain.linearRampToValueAtTime(0.45, t + 0.02);
+    ng.gain.exponentialRampToValueAtTime(0.001, t + 0.38);
+    noise.connect(bp);
+    bp.connect(ng);
+    ng.connect(out);
+    noise.start(t);
+    noise.stop(t + 0.4);
+  }
+
+  /** Sharp metallic jaw snap when a Bear Trap catches a Thief */
+  public playTrapSnap(): void {
+    const r = this.ready();
+    if (!r || !this.noiseBuffer) return;
+    const { ctx, out } = r;
+    const t = ctx.currentTime + 0.004;
+
+    const clang = ctx.createOscillator();
+    clang.type = 'square';
+    clang.frequency.setValueAtTime(720, t);
+    clang.frequency.exponentialRampToValueAtTime(140, t + 0.14);
+    const g = ctx.createGain();
+    g.gain.setValueAtTime(0.0001, t);
+    g.gain.linearRampToValueAtTime(0.55, t + 0.004);
+    g.gain.exponentialRampToValueAtTime(0.001, t + 0.16);
+    clang.connect(g);
+    g.connect(out);
+    clang.start(t);
+    clang.stop(t + 0.18);
+
+    const crunch = ctx.createBufferSource();
+    crunch.buffer = this.noiseBuffer;
+    const hp = ctx.createBiquadFilter();
+    hp.type = 'bandpass';
+    hp.frequency.setValueAtTime(1800, t);
+    const cg = ctx.createGain();
+    cg.gain.setValueAtTime(0.42, t);
+    cg.gain.exponentialRampToValueAtTime(0.001, t + 0.11);
+    crunch.connect(hp);
+    hp.connect(cg);
+    cg.connect(out);
+    crunch.start(t);
+    crunch.stop(t + 0.12);
+  }
+
+  /** Piercing trilling police/guard alarm whistle */
+  public playAlarmWhistle(): void {
+    const r = this.ready();
+    if (!r) return;
+    const { ctx, out } = r;
+    const t = ctx.currentTime + 0.005;
+
+    const osc = ctx.createOscillator();
+    osc.type = 'sine';
+    osc.frequency.setValueAtTime(2450, t);
+    osc.frequency.setValueAtTime(2720, t + 0.16);
+    osc.frequency.setValueAtTime(2500, t + 0.34);
+
+    // Classic whistle pea trill via LFO
+    const lfo = ctx.createOscillator();
+    lfo.frequency.value = 34;
+    const lfoGain = ctx.createGain();
+    lfoGain.gain.value = 140;
+    lfo.connect(lfoGain);
+    lfoGain.connect(osc.frequency);
+
+    const g = ctx.createGain();
+    g.gain.setValueAtTime(0.0001, t);
+    g.gain.linearRampToValueAtTime(0.32, t + 0.025);
+    g.gain.setValueAtTime(0.3, t + 0.44);
+    g.gain.exponentialRampToValueAtTime(0.001, t + 0.56);
+
+    osc.connect(g);
+    g.connect(out);
+    lfo.start(t);
+    osc.start(t);
+    lfo.stop(t + 0.58);
+    osc.stop(t + 0.58);
+  }
+
+  /** Playful comic sound effects for Quick-Chat Emotes */
+  public playEmoteSound(emoteId: string): void {
+    const r = this.ready();
+    if (!r) return;
+    const { ctx, out } = r;
+    const t = ctx.currentTime + 0.005;
+
+    if (emoteId === 'bark') {
+      this.playDogBarkAlert();
+      return;
+    }
+    if (emoteId === 'halt') {
+      this.playAlarmWhistle();
+      return;
+    }
+
+    const melodies: Record<string, number[]> = {
+      mercy: [640, 880, 560, 740],
+      taunt: [587.33, 493.88, 659.25, 493.88, 587.33],
+      durian: [523.25, 659.25, 783.99, 1046.5],
+      dance: [440, 554.37, 659.25, 880, 659.25],
+    };
+    const seq = melodies[emoteId] ?? [520, 660];
+    seq.forEach((freq, idx) => {
+      const st = t + idx * 0.075;
+      const osc = ctx.createOscillator();
+      osc.type = emoteId === 'taunt' ? 'square' : 'triangle';
+      osc.frequency.setValueAtTime(freq, st);
+      const g = ctx.createGain();
+      g.gain.setValueAtTime(0.0001, st);
+      g.gain.linearRampToValueAtTime(emoteId === 'taunt' ? 0.14 : 0.24, st + 0.01);
+      g.gain.exponentialRampToValueAtTime(0.001, st + 0.095);
+      osc.connect(g);
+      g.connect(out);
+      osc.start(st);
+      osc.stop(st + 0.11);
+    });
+  }
+
+  /** Triumphant chord fanfare for 6-minute Match MVP Summary */
+  public playMatchFanfare(): void {
+    const r = this.ready();
+    if (!r) return;
+    const { ctx, out } = r;
+    const t0 = ctx.currentTime + 0.01;
+    const chord = [523.25, 659.25, 783.99, 1046.5];
+    chord.forEach((f, idx) => {
+      const t = t0 + idx * 0.09;
+      const osc = ctx.createOscillator();
+      osc.type = 'triangle';
+      osc.frequency.setValueAtTime(f, t);
+      const g = ctx.createGain();
+      g.gain.setValueAtTime(0.0001, t);
+      g.gain.linearRampToValueAtTime(0.28, t + 0.015);
+      g.gain.exponentialRampToValueAtTime(0.001, t + 0.65);
+      osc.connect(g);
+      g.connect(out);
+      osc.start(t);
+      osc.stop(t + 0.68);
+    });
+  }
 }

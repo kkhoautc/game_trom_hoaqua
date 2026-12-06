@@ -66,6 +66,9 @@ export class Player {
     gunLevel: 0,
   };
   private stunTimer = 0;
+  private rootTimer = 0;
+  private danceTimer = 0;
+  public isInSmoke = false;
 
   // Custom .gltf player character + AnimationMixer + equipped tool props
   private selectedModelFile: string = getSavedCharacterFileName();
@@ -409,6 +412,29 @@ export class Player {
     if (this.guardRig) {
       this.guardRig.stunHalo.visible = true;
     }
+  }
+
+  public applyRoot(durationSec: number): void {
+    this.rootTimer = Math.max(this.rootTimer, durationSec);
+    this.cancelHarvest();
+    this.isSprinting = false;
+    this.isMoving = false;
+    this.currentSpeed = 0;
+  }
+
+  public triggerDance(durationSec: number): void {
+    this.danceTimer = Math.max(this.danceTimer, durationSec);
+  }
+
+  public setSmokeConcealed(inSmoke: boolean): void {
+    this.isInSmoke = inSmoke;
+  }
+
+  public getAimForwardXZ(): { x: number; z: number } {
+    return {
+      x: -Math.sin(this.currentYaw),
+      z: -Math.cos(this.currentYaw),
+    };
   }
 
   public updateGuardUpgrades(guardUpgrades: GuardUpgrades): void {
@@ -924,10 +950,20 @@ export class Player {
         this.gltfStunHalo.visible = false;
       }
     }
+    if (this.rootTimer > 0) {
+      this.rootTimer = Math.max(0, this.rootTimer - dt);
+    }
+    if (this.danceTimer > 0) {
+      this.danceTimer = Math.max(0, this.danceTimer - dt);
+      if (this.danceTimer > 0 && !this.isMoving) {
+        this.rig.group.rotation.y = this.characterYaw + Math.sin(performance.now() * 0.018) * 0.45;
+      }
+    }
     this.syncEquippedWeaponMesh();
     this.updateMovementAndStamina(dt);
     this.isHiddenInBush =
-      this.role === 'thief' && this.world.isInHidingBush(this.position.x, this.position.z);
+      this.role === 'thief' &&
+      (this.world.isInHidingBush(this.position.x, this.position.z) || this.isInSmoke);
     this.updateHarvesting(dt);
     this.updateAnimation(dt);
     this.updateDust(dt);
@@ -1152,10 +1188,10 @@ export class Player {
         ? 1 + this.guardUpgrades.bootsLevel * 0.08
         : this.gameState.getMoveSpeedMultiplier();
 
-    // 1. Gather directional input (WASD + Arrow keys + Mobile Virtual Joystick; locked while Stunned!)
+    // 1. Gather directional input (WASD + Arrow keys + Mobile Virtual Joystick; locked while Stunned or Rooted!)
     let inputForward = 0;
     let inputRight = 0;
-    if (this.stunTimer <= 0) {
+    if (this.stunTimer <= 0 && this.rootTimer <= 0) {
       if (this.keys.has('KeyW') || this.keys.has('ArrowUp')) inputForward += 1;
       if (this.keys.has('KeyS') || this.keys.has('ArrowDown')) inputForward -= 1;
       if (this.keys.has('KeyD') || this.keys.has('ArrowRight')) inputRight += 1;
@@ -1588,6 +1624,8 @@ export class Player {
           ? Math.min(1, this.gunCooldown / Math.max(0.1, this.gunMaxCooldown))
           : 0,
       stunRemaining: this.stunTimer,
+      rootRemaining: this.rootTimer,
+      isInSmoke: this.isInSmoke,
       speed: this.currentSpeed,
       position: {
         x: this.position.x,

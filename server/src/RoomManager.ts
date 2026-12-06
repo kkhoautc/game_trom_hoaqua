@@ -286,6 +286,29 @@ export class RoomManager {
       void room.handleGuardBuy(socket.id, payload, ack);
     });
 
+    // Phase B: Golden Durian claim, Tactical Gadgets & Quick-Chat Emotes
+    socket.on('event:claim_golden_durian', (ack) => {
+      const room = this.socketToRoom.get(socket.id);
+      if (!room) {
+        ack?.({ ok: false, error: 'Bạn chưa ở trong phòng chơi.' });
+        return;
+      }
+      void room.handleClaimGoldenDurian(socket.id, ack);
+    });
+
+    socket.on('tactical:use', (payload, ack) => {
+      const room = this.socketToRoom.get(socket.id);
+      if (!room) {
+        ack?.({ ok: false, error: 'Bạn chưa ở trong phòng chơi.' });
+        return;
+      }
+      room.handleTacticalUse(socket, payload, ack);
+    });
+
+    socket.on('chat:emote', (payload) => {
+      this.socketToRoom.get(socket.id)?.handleEmote(socket, payload);
+    });
+
     socket.on('leave_game', () => {
       this.leaveCurrentRoom(socket.id);
     });

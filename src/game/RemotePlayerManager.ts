@@ -788,6 +788,12 @@ export class RemotePlayerManager {
     return out;
   }
 
+  public getPlayerPosition(socketId: string): { x: number; z: number } | null {
+    const a = this.remotes.get(socketId);
+    if (!a) return null;
+    return { x: a.currentPos.x, z: a.currentPos.z };
+  }
+
   public getRemoteCount(): number {
     return this.remotes.size;
   }

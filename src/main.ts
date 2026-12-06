@@ -8,14 +8,35 @@ import { OnlineBotManager } from './game/OnlineBotManager';
 import { Player } from './game/Player';
 import { PlayerDogManager } from './game/PlayerDogManager';
 import { RemotePlayerManager } from './game/RemotePlayerManager';
+import { TacticalManager } from './game/TacticalManager';
 import { WorldBuilder } from './game/WorldBuilder';
 import { ApiClient, type GuardProfile } from './network/ApiClient';
 import { SocketClient } from './network/SocketClient';
-import type { DetectionReason, GuardSensorAlert, RoomRoster } from './types';
+import type {
+  DetectionReason,
+  EmotePresetId,
+  GuardSensorAlert,
+  MapEventState,
+  MatchStateSnapshot,
+  RoomRoster,
+  TacticalGadgetKey,
+  TacticalWorldSnapshot,
+} from './types';
 import { AuthOverlay, type OnlineSessionSelection } from './ui/AuthOverlay';
 import { HUD } from './ui/HUD';
+import { LeaderboardModal } from './ui/LeaderboardModal';
+import { MatchSummaryModal } from './ui/MatchSummaryModal';
 import { ShopModal } from './ui/ShopModal';
 import { TouchControls } from './ui/TouchControls';
+
+const OFFLINE_EMOTE_TEXT: Record<EmotePresetId, { text: string; danceSec: number }> = {
+  mercy: { text: '😱 Tha em anh ơi!!', danceSec: 0 },
+  taunt: { text: '😜 Lêu lêu bắt được không!', danceSec: 1.6 },
+  bark: { text: '🐺 Gâu gâu! Chạy đi!', danceSec: 0 },
+  durian: { text: '🍈 Sầu riêng của tao!', danceSec: 1.2 },
+  halt: { text: '🚨 Đứng lại tên trộm kia!', danceSec: 0 },
+  dance: { text: '💃 Nhảy múa trêu ngươi!', danceSec: 2.4 },
+};
 
 const OFFLINE_DEFAULT_ROSTER: RoomRoster = {
   targetGuards: 10,
@@ -62,14 +83,45 @@ function bootstrap(): void {
   let currentUserIsGuest = false;
   let lastDamageSource = 'Trúng đạn!';
 
+  // Phase B: 6-Minute Match Loop + Dynamic Map Events + Tactical World State
+  let currentMatchState: MatchStateSnapshot = {
+    matchNumber: 1,
+    phase: 'playing',
+    remainingSec: 360,
+    durationSec: 360,
+  };
+  let currentMapEvent: MapEventState = {
+    kind: 'none',
+    remainingSec: 0,
+    rewardMultiplier: 1,
+    wolfSpeedMultiplier: 1,
+    goldenDurian: null,
+  };
+  let latestTacticalSnapshot: TacticalWorldSnapshot = {
+    baits: [],
+    smokes: [],
+    clones: [],
+    traps: [],
+    whistleMarks: [],
+  };
+  let offlineMatchSec = 360;
+  let offlineEventCooldown = 75;
+  let offlineEventToggle: 'golden_durian' | 'blood_moon' = 'golden_durian';
+  let offlineStartMoney = 0;
+  let offlineCropsInMatch = 0;
+  let offlineDuriansInMatch = 0;
+
   let player!: Player;
   let npcManager!: NPCManager;
   let onlineBotManager!: OnlineBotManager;
   let offlineThiefBotManager!: OfflineThiefBotManager;
   let remotePlayerManager!: RemotePlayerManager;
   let playerDogManager!: PlayerDogManager;
+  let tacticalManager!: TacticalManager;
   let socketClient!: SocketClient;
   let shopModal!: ShopModal;
+  let leaderboardModal!: LeaderboardModal;
+  let matchSummaryModal!: MatchSummaryModal;
   let hud!: HUD;
   let touchControls!: TouchControls;
   let authOverlay!: AuthOverlay;
@@ -124,6 +176,134 @@ function bootstrap(): void {
     shopModal.open();
   };
 
+  const applyMapEventVisuals = (nextEvent: MapEventState, notify = true) => {
+    const prevKind = currentMapEvent.kind;
+    currentMapEvent = nextEvent;
+    tacticalManager.setMapEventState(nextEvent);
+    engine.setBloodMoonMode(nextEvent.kind === 'blood_moon');
+
+    if (notify && prevKind !== nextEvent.kind) {
+      if (nextEvent.kind === 'golden_durian' && nextEvent.goldenDurian) {
+        audio.playGoldenDurianChime();
+        hud.pushToast(
+          `🌟 SỰ KIỆN: SẦU RIÊNG HOÀNG KIM ($${nextEvent.goldenDurian.value}) vừa mọc giữa bản đồ — Cả 2 phe mau tranh giành!`,
+          'crop'
+        );
+      } else if (nextEvent.kind === 'blood_moon') {
+        audio.playBloodMoonHowl();
+        hud.pushToast(
+          '🩸 SỰ KIỆN: ĐÊM TRĂNG MÁU (60s)! Sói chạy nhanh +35% — Tiền thưởng bán nông sản & bắt trộm X2!',
+          'danger'
+        );
+      }
+    }
+  };
+
+  const triggerTacticalGadget = async (gadget: TacticalGadgetKey) => {
+    if (!gameStarted || shopModal.isOpen() || authOverlay.isOpen()) return;
+    const dir = player.getAimForwardXZ();
+
+    if (isOnlineConnected) {
+      const res = await socketClient.useTacticalGadget(gadget, dir.x, dir.z);
+      if (!res.ok) {
+        audio.playError();
+        if (res.error) hud.pushToast(res.error, 'danger');
+        return;
+      }
+      if (res.cooldownSec) {
+        tacticalManager.setLocalCooldown(gadget, res.cooldownSec);
+      }
+    } else {
+      const res = tacticalManager.triggerOfflineGadget(
+        gadget,
+        player.position,
+        dir.x,
+        dir.z,
+        player.getCharacterModel()
+      );
+      if (!res.ok) {
+        audio.playError();
+        if (res.error) hud.pushToast(res.error, 'danger');
+        return;
+      }
+    }
+
+    if (gadget === 'bait') {
+      audio.playHarvest();
+      hud.pushToast('🥩 Đã ném Mồi Thịt! Sói trong 22m sẽ bị đánh lạc hướng 4 giây!', 'crop');
+    } else if (gadget === 'smoke') {
+      audio.playSmokePoof();
+      hud.pushToast('💨 Đã tung Bom Khói! Đứng trong khói để che đèn pin Bảo Vệ!', 'info');
+    } else if (gadget === 'clone') {
+      audio.playSmokePoof();
+      hud.pushToast('🪞 Đã tạo Phân Thân chạy đánh lạc hướng Bảo Vệ & Sói (7s)!', 'crop');
+    } else if (gadget === 'trap') {
+      audio.playTrapSnap();
+      hud.pushToast('🪤 Đã đặt Bẫy Kẹp Chân ẩn! Trộm giẫm phải sẽ bị khóa chân 2.5s!', 'info');
+    } else if (gadget === 'whistle') {
+      audio.playAlarmWhistle();
+    }
+  };
+
+  const triggerEmote = (emoteId: EmotePresetId) => {
+    if (!gameStarted) return;
+    if (isOnlineConnected) {
+      socketClient.sendEmote(emoteId);
+      return;
+    }
+    const preset = OFFLINE_EMOTE_TEXT[emoteId];
+    audio.playEmoteSound(emoteId);
+    if (preset.danceSec > 0) player.triggerDance(preset.danceSec);
+    tacticalManager.spawnEmoteBubble(
+      {
+        senderSocketId: 'local',
+        senderName: 'Bạn',
+        role: player.role,
+        emoteId,
+        text: preset.text,
+        x: player.position.x,
+        z: player.position.z,
+        danceSec: preset.danceSec,
+      },
+      true
+    );
+  };
+
+  const tryClaimGoldenDurian = async (): Promise<boolean> => {
+    if (!gameStarted || player.role !== 'thief') return false;
+    if (!tacticalManager.isNearGoldenDurian(player.position)) return false;
+
+    if (isOnlineConnected) {
+      const res = await socketClient.claimGoldenDurian();
+      if (res.ok && res.profile) {
+        gameState.applyCloudThiefProfile(res.profile);
+        audio.playGoldenDurianChime();
+        audio.playCashRegister();
+        hud.pushToast(
+          `🌟 BẠN ĐÃ GIẬT ĐƯỢC SẦU RIÊNG HOÀNG KIM! +$${res.reward ?? 150}!`,
+          'crop'
+        );
+        return true;
+      }
+      if (res.error) hud.pushToast(res.error, 'danger');
+      return false;
+    }
+
+    const reward = Math.round(150 * currentMapEvent.rewardMultiplier);
+    gameState.money += reward;
+    offlineDuriansInMatch += 1;
+    offlineCropsInMatch += 1;
+    audio.playGoldenDurianChime();
+    audio.playCashRegister();
+    hud.pushToast(`🌟 BẠN ĐÃ GIẬT ĐƯỢC SẦU RIÊNG HOÀNG KIM! +$${reward}!`, 'crop');
+    applyMapEventVisuals(
+      { kind: 'none', remainingSec: 0, rewardMultiplier: 1, wolfSpeedMultiplier: 1, goldenDurian: null },
+      false
+    );
+    offlineEventCooldown = 120;
+    return true;
+  };
+
   // 4. Initialize HUD (Dynamic 4x4 Minimap 2D, Guard/Thief Role UI, Sensor Alerts, Stun Overlay)
   hud = new HUD(
     hudRoot,
@@ -162,6 +342,9 @@ function bootstrap(): void {
         playerDogManager.clearAll();
         onlineBotManager.clearAll();
         offlineThiefBotManager.setEnabled(false);
+        tacticalManager.clearAll();
+        engine.setBloodMoonMode(false);
+        matchSummaryModal.hide();
         currentRoster = null;
         void authOverlay.refreshAndShowRoleSelect();
       },
@@ -185,10 +368,33 @@ function bootstrap(): void {
         );
         return nowOn;
       },
+      onUseGadget: (gadget) => {
+        void triggerTacticalGadget(gadget);
+      },
+      onSendEmote: (emoteId) => {
+        triggerEmote(emoteId);
+      },
+      onClaimGoldenDurian: () => {
+        void tryClaimGoldenDurian();
+      },
+      onOpenLeaderboard: () => {
+        leaderboardModal.open(player.role);
+      },
     },
     audio.isMuted()
   );
   hud.hideStartScreen();
+
+  leaderboardModal = new LeaderboardModal(hudRoot, apiClient, {
+    onOpenChange: (isOpen) => {
+      if (gameStarted && !authOverlay.isOpen() && !shopModal.isOpen()) {
+        player.setInputEnabled(!isOpen);
+      }
+    },
+  });
+  matchSummaryModal = new MatchSummaryModal(hudRoot, {
+    onOpenLeaderboard: () => leaderboardModal.open(player.role),
+  });
 
   // 4b. Mobile Multi-Touch Virtual Joystick & Action Buttons
   touchControls = new TouchControls(hudRoot, {
@@ -208,6 +414,10 @@ function bootstrap(): void {
       player.toggleFlashlight();
     },
     onInteractPress: () => {
+      if (player.role === 'thief' && tacticalManager.isNearGoldenDurian(player.position)) {
+        void tryClaimGoldenDurian();
+        return;
+      }
       player.setVirtualHarvestHeld(true);
       player.triggerInteractOrHarvest();
     },
@@ -246,6 +456,10 @@ function bootstrap(): void {
     onCropCollected: (type, amount) => {
       audio.playHarvest();
       hud.notifyCropCollected(type, amount);
+      if (!isOnlineConnected) {
+        offlineCropsInMatch += amount;
+        if (type === 'durian') offlineDuriansInMatch += amount;
+      }
     },
   });
 
@@ -428,10 +642,11 @@ function bootstrap(): void {
     },
   });
 
-  // 8b. Remote Players + Player-Owned Wolves + Server Online Bots + Offline Bot Thieves
+  // 8b. Remote Players + Player-Owned Wolves + Server Online Bots + Offline Bot Thieves + Phase B Tactical 3D
   remotePlayerManager = new RemotePlayerManager(engine.scene, world);
   onlineBotManager = new OnlineBotManager(engine.scene, world);
   offlineThiefBotManager = new OfflineThiefBotManager(engine.scene, world);
+  tacticalManager = new TacticalManager(engine.scene, world);
   playerDogManager = new PlayerDogManager(engine.scene, world, {
     onLocalDogBark: (x, z, inBush, thiefName) => {
       audio.playDogBarkAlert();
@@ -467,10 +682,22 @@ function bootstrap(): void {
       npcManager.setHybridMode('online_disabled');
       offlineThiefBotManager.setEnabled(false);
       onlineBotManager.clearAll();
+      tacticalManager.clearAll();
+      matchSummaryModal.hide();
       if (payload.bots) {
         onlineBotManager.syncSnapshot(payload.bots);
       }
       currentRoster = payload.roster ?? payload.bots?.roster ?? null;
+      if (payload.matchState) {
+        currentMatchState = payload.matchState;
+      }
+      if (payload.mapEvent) {
+        applyMapEventVisuals(payload.mapEvent, false);
+      }
+      if (payload.tactical) {
+        latestTacticalSnapshot = payload.tactical;
+        tacticalManager.syncSnapshot(payload.tactical);
+      }
 
       activeGuardProfile = payload.profiles.guard;
       gameState.setOnlineCloudMode(true);
@@ -730,6 +957,79 @@ function bootstrap(): void {
       audio.playCashRegister();
       hud.pushToast(`💰 Lương tuần tra: +$${amount} (Tổng: $${money})`, 'crop');
     },
+    onMatchState: (state) => {
+      currentMatchState = state;
+      if (state.phase === 'summary') {
+        matchSummaryModal.updateCountdown(state.remainingSec);
+      }
+    },
+    onMatchEnded: (summary) => {
+      audio.playMatchFanfare();
+      matchSummaryModal.show(summary);
+    },
+    onMatchStarted: ({ matchNumber }) => {
+      matchSummaryModal.hide();
+      tacticalManager.clearAll();
+      engine.setBloodMoonMode(false);
+      hud.pushToast(`🏁 VÁN ĐẤU #${matchNumber} (6 PHÚT) ĐÃ BẮT ĐẦU — CHIẾN THÔI!`, 'info');
+    },
+    onMapEventState: (state) => {
+      applyMapEventVisuals(state, true);
+    },
+    onEventClaimed: ({ winnerSocketId, winnerName, reward }) => {
+      audio.playGoldenDurianChime();
+      if (winnerSocketId !== socketClient.getSelfSocketId()) {
+        hud.pushToast(
+          `🌟 ${winnerName} đã giật được SẦU RIÊNG HOÀNG KIM (+$${reward})!`,
+          'danger'
+        );
+      }
+    },
+    onTacticalSync: (snapshot) => {
+      latestTacticalSnapshot = snapshot;
+      tacticalManager.syncSnapshot(snapshot);
+    },
+    onClonePopped: ({ ownerName, shooterName, x, z, taunt }) => {
+      audio.playSmokePoof();
+      tacticalManager.spawnWorldTaunt(x, z, taunt);
+      hud.pushToast(`🪞 ${shooterName} vừa bắn trúng PHÂN THÂN của ${ownerName}! ${taunt}`, 'info');
+    },
+    onTrapTriggered: ({ victimSocketId, victimName, ownerName, rootSec }) => {
+      audio.playTrapSnap();
+      if (victimSocketId === socketClient.getSelfSocketId()) {
+        player.applyRoot(rootSec);
+        hud.pushToast(
+          `🪤 BẠN DÍNH BẪY KẸP CHÂN của ${ownerName}! Khóa chân ${rootSec.toFixed(1)}s (-10 HP)!`,
+          'danger'
+        );
+      } else if (player.role === 'guard') {
+        hud.pushToast(`🪤 ${victimName} vừa dính Bẫy Kẹp Chân của ${ownerName}!`, 'crop');
+      }
+    },
+    onWhistle: ({ guardName, foundTargetName }) => {
+      audio.playAlarmWhistle();
+      if (player.role === 'guard') {
+        hud.pushToast(
+          foundTargetName
+            ? `📢 ${guardName} thổi Còi Hú — Đánh dấu ${foundTargetName} trên Minimap 5s!`
+            : `📢 ${guardName} thổi Còi Hú nhưng chưa thấy Trộm trong 55m!`,
+          foundTargetName ? 'crop' : 'info'
+        );
+      } else {
+        hud.pushToast(`📢 Bảo Vệ ${guardName} vừa thổi CÒI HÚ BÁO ĐỘNG — Coi chừng bị lộ!`, 'danger');
+      }
+    },
+    onEmote: (evt) => {
+      const isLocal = evt.senderSocketId === socketClient.getSelfSocketId();
+      tacticalManager.spawnEmoteBubble(evt, isLocal);
+      const dist = Math.hypot(evt.x - player.position.x, evt.z - player.position.z);
+      if (isLocal || dist <= 45) {
+        audio.playEmoteSound(evt.emoteId);
+      }
+      if (isLocal && evt.danceSec > 0) {
+        player.triggerDance(evt.danceSec);
+      }
+    },
     onSessionReplaced: (reason) => {
       if (document.pointerLockElement) {
         document.exitPointerLock();
@@ -765,11 +1065,20 @@ function bootstrap(): void {
       remotePlayerManager.clearAll();
       playerDogManager.clearAll();
       onlineBotManager.clearAll();
+      tacticalManager.clearAll();
+      engine.setBloodMoonMode(false);
+      matchSummaryModal.hide();
       world.onlineCropSync = false;
       gameState.setOnlineCloudMode(false);
       npcManager.setHybridMode('offline_full');
       offlineThiefBotManager.setEnabled(true, 4);
       currentRoster = OFFLINE_DEFAULT_ROSTER;
+      currentMatchState = { matchNumber: 1, phase: 'playing', remainingSec: 360, durationSec: 360 };
+      offlineMatchSec = 360;
+      offlineEventCooldown = 75;
+      offlineStartMoney = gameState.money;
+      offlineCropsInMatch = 0;
+      offlineDuriansInMatch = 0;
       player.setRole('thief');
       player.setCharacterModel(characterModel);
       engine.setNightVisibilityRange(player.flashlightRange);
@@ -830,14 +1139,18 @@ function bootstrap(): void {
         player.setInputEnabled(true);
       }
     },
+    onOpenLeaderboard: () => {
+      leaderboardModal.open('thief');
+    },
   });
 
-  // Global shortcuts: [B] toggle Thief/Guard Shop, [M] toggle Mute
+  // Global shortcuts: [B] Shop, [M] Mute, [Z/X/C] Tactical Gadgets, [T] Emotes, [L] Leaderboard, [E] Golden Durian
   window.addEventListener('keydown', (e) => {
     if (e.repeat) return;
     const target = e.target as HTMLElement | null;
     if (
       authOverlay.isOpen() ||
+      leaderboardModal.isOpen() ||
       target?.tagName === 'INPUT' ||
       target?.tagName === 'TEXTAREA'
     ) {
@@ -846,6 +1159,30 @@ function bootstrap(): void {
     if (e.code === 'KeyB' && gameStarted) {
       e.preventDefault();
       tryOpenShop();
+    } else if (e.code === 'KeyL') {
+      e.preventDefault();
+      leaderboardModal.open(player.role);
+    } else if (e.code === 'KeyT' && gameStarted && !shopModal.isOpen()) {
+      e.preventDefault();
+      hud.toggleEmoteMenu();
+    } else if (e.code === 'KeyZ' && gameStarted && !shopModal.isOpen()) {
+      e.preventDefault();
+      void triggerTacticalGadget(player.role === 'guard' ? 'trap' : 'bait');
+    } else if (e.code === 'KeyX' && gameStarted && !shopModal.isOpen()) {
+      e.preventDefault();
+      void triggerTacticalGadget(player.role === 'guard' ? 'whistle' : 'smoke');
+    } else if (e.code === 'KeyC' && gameStarted && !shopModal.isOpen() && player.role === 'thief') {
+      e.preventDefault();
+      void triggerTacticalGadget('clone');
+    } else if (
+      e.code === 'KeyE' &&
+      gameStarted &&
+      !shopModal.isOpen() &&
+      player.role === 'thief' &&
+      tacticalManager.isNearGoldenDurian(player.position)
+    ) {
+      e.preventDefault();
+      void tryClaimGoldenDurian();
     } else if (e.code === 'KeyM') {
       const nowMuted = audio.toggleMute();
       hud.setMutedVisual(nowMuted);
@@ -864,10 +1201,13 @@ function bootstrap(): void {
     offlineThiefBotManager,
     remotePlayerManager,
     playerDogManager,
+    tacticalManager,
     socketClient,
     hud,
     touchControls,
     shopModal,
+    leaderboardModal,
+    matchSummaryModal,
     apiClient,
     authOverlay,
     getOnlineSession: () => onlineSession,
@@ -898,6 +1238,20 @@ function bootstrap(): void {
     player.update(dt);
 
     if (gameStarted) {
+      // Update 3D Tactical Gadgets, Map Events, Smoke Concealment & Floating Emotes
+      tacticalManager.update(
+        dt,
+        elapsed,
+        player.role,
+        player.position,
+        isOnlineConnected,
+        (sid) => remotePlayerManager.getPlayerPosition(sid)
+      );
+      player.setSmokeConcealed(
+        player.role === 'thief' &&
+          tacticalManager.isPointInSmoke(player.position.x, player.position.z)
+      );
+
       stealthInput.position = player.position;
       stealthInput.isFlashlightOn = player.isFlashlightOn;
       stealthInput.isHiddenInBush = player.isHiddenInBush;
@@ -905,6 +1259,11 @@ function bootstrap(): void {
       stealthInput.flashlightHalfAngle = player.flashlightHalfAngle;
       stealthInput.isHarvesting = player.isHarvesting();
       stealthInput.harvestNoiseRadius = gameState.getHarvestNoiseRadius();
+
+      const wolfTacticalCtx = {
+        wolfSpeedMultiplier: currentMapEvent.wolfSpeedMultiplier,
+        baits: tacticalManager.getActiveBaits(),
+      };
 
       if (isOnlineConnected) {
         onlineBotManager.update(
@@ -931,7 +1290,7 @@ function bootstrap(): void {
           player.flashlightHalfAngle
         );
 
-        // Guard's owned Wolf.gltf hunts BOTH Human Thieves AND Online Bot Thieves!
+        // Guard's owned Wolf.gltf hunts BOTH Human Thieves AND Online Bot Thieves (and gets lured by Meat Bait!)
         const allThiefTargets = [
           ...remotePlayerManager.getRemoteThiefTargets(),
           ...onlineBotManager.getBotThiefTargets(),
@@ -942,15 +1301,19 @@ function bootstrap(): void {
           player.position,
           player.getCharacterYaw(),
           player.flashlightRange,
-          allThiefTargets
+          allThiefTargets,
+          wolfTacticalCtx
         );
 
         if (player.role === 'guard') {
           gameState.isBeingChased = false;
           guardSensorSoundCooldown = Math.max(0, guardSensorSoundCooldown - dt);
           const sensor = mergeGuardSensors(
-            remotePlayerManager.getGuardSensorAlert(),
-            onlineBotManager.getGuardSensorAlert()
+            mergeGuardSensors(
+              remotePlayerManager.getGuardSensorAlert(),
+              onlineBotManager.getGuardSensorAlert()
+            ),
+            tacticalManager.getGuardWhistleSensorAlert(player.position)
           );
           if (sensor.active && sensor.kind === 'harvest_noise' && guardSensorSoundCooldown <= 0) {
             audio.playHarvestRustle();
@@ -996,8 +1359,116 @@ function bootstrap(): void {
           }
         }
       } else {
+        // Offline 6-Min Match Clock + Dynamic Map Events (Golden Durian & Blood Moon!)
+        offlineMatchSec -= dt;
+        if (currentMatchState.phase === 'playing') {
+          if (currentMapEvent.kind !== 'none') {
+            currentMapEvent.remainingSec -= dt;
+            if (currentMapEvent.remainingSec <= 0) {
+              applyMapEventVisuals(
+                { kind: 'none', remainingSec: 0, rewardMultiplier: 1, wolfSpeedMultiplier: 1, goldenDurian: null },
+                false
+              );
+              offlineEventCooldown = 120;
+            }
+          } else {
+            offlineEventCooldown -= dt;
+            if (offlineEventCooldown <= 0 && offlineMatchSec > 25) {
+              const pick = offlineEventToggle;
+              offlineEventToggle = pick === 'golden_durian' ? 'blood_moon' : 'golden_durian';
+              if (pick === 'golden_durian') {
+                const gx = (Math.random() - 0.5) * 22;
+                const gz = (Math.random() - 0.5) * 22;
+                applyMapEventVisuals(
+                  {
+                    kind: 'golden_durian',
+                    remainingSec: 55,
+                    rewardMultiplier: 1,
+                    wolfSpeedMultiplier: 1,
+                    goldenDurian: { id: 'offline_gd', x: gx, z: gz, value: 150 },
+                  },
+                  true
+                );
+              } else {
+                applyMapEventVisuals(
+                  {
+                    kind: 'blood_moon',
+                    remainingSec: 60,
+                    rewardMultiplier: 2,
+                    wolfSpeedMultiplier: 1.35,
+                    goldenDurian: null,
+                  },
+                  true
+                );
+              }
+            }
+          }
+
+          currentMatchState = {
+            ...currentMatchState,
+            remainingSec: Math.max(0, Math.ceil(offlineMatchSec)),
+          };
+
+          if (offlineMatchSec <= 0) {
+            currentMatchState = { ...currentMatchState, phase: 'summary', remainingSec: 12 };
+            offlineMatchSec = 12;
+            const earnedMatch = Math.max(0, gameState.money - offlineStartMoney);
+            audio.playMatchFanfare();
+            matchSummaryModal.show({
+              matchNumber: currentMatchState.matchNumber,
+              roomCode: 'OFFLINE',
+              nextMatchInSec: 12,
+              thiefMvp: {
+                username: 'Bạn (Offline)',
+                moneyEarned: earnedMatch,
+                duriansStolen: offlineDuriansInMatch,
+                cropsStolen: offlineCropsInMatch,
+              },
+              guardMvp: {
+                username: 'Bò Tuần Tra & Sói AI',
+                thievesCaught: 0,
+                hitsLanded: 0,
+                moneyEarned: 0,
+              },
+              scoreboard: [
+                {
+                  username: 'Bạn (Offline)',
+                  role: 'thief',
+                  moneyEarned: earnedMatch,
+                  highlightLabel: `$${earnedMatch} • ${offlineDuriansInMatch} Sầu · ${offlineCropsInMatch} nông sản`,
+                  isMvp: true,
+                },
+              ],
+            });
+          }
+        } else {
+          currentMatchState = { ...currentMatchState, remainingSec: Math.max(0, Math.ceil(offlineMatchSec)) };
+          matchSummaryModal.updateCountdown(offlineMatchSec);
+          if (offlineMatchSec <= 0) {
+            matchSummaryModal.hide();
+            offlineMatchSec = 360;
+            offlineEventCooldown = 75;
+            offlineStartMoney = gameState.money;
+            offlineCropsInMatch = 0;
+            offlineDuriansInMatch = 0;
+            currentMatchState = {
+              matchNumber: currentMatchState.matchNumber + 1,
+              phase: 'playing',
+              remainingSec: 360,
+              durationSec: 360,
+            };
+          }
+        }
+
         // Offline 10 Cow Guards + 4 Wolves + 4 Offline Bot Thieves (+ 1 Human Thief = 5 Thieves)
-        npcManager.update(dt, elapsed, stealthInput, engine.camera.position, player.role);
+        npcManager.update(
+          dt,
+          elapsed,
+          stealthInput,
+          engine.camera.position,
+          player.role,
+          wolfTacticalCtx
+        );
         offlineThiefBotManager.update(
           dt,
           player.position,
@@ -1036,12 +1507,19 @@ function bootstrap(): void {
         ? [
             ...remotePlayerManager.getMinimapSnapshots(),
             ...onlineBotManager.getThiefBotMinimapSnapshots(),
+            ...tacticalManager.getCloneMinimapSnapshots(),
           ]
-        : offlineThiefBotManager.getMinimapSnapshots();
+        : [
+            ...offlineThiefBotManager.getMinimapSnapshots(),
+            ...tacticalManager.getCloneMinimapSnapshots(),
+          ];
       const guardSensor = isOnlineConnected
         ? mergeGuardSensors(
-            remotePlayerManager.getGuardSensorAlert(),
-            onlineBotManager.getGuardSensorAlert()
+            mergeGuardSensors(
+              remotePlayerManager.getGuardSensorAlert(),
+              onlineBotManager.getGuardSensorAlert()
+            ),
+            tacticalManager.getGuardWhistleSensorAlert(player.position)
           )
         : undefined;
 
@@ -1061,13 +1539,25 @@ function bootstrap(): void {
         shopModal.isOpen(),
         remoteSnapshots,
         guardSensor,
-        currentRoster
+        currentRoster,
+        {
+          matchState: currentMatchState,
+          mapEvent: currentMapEvent,
+          gadgetCooldowns: tacticalManager.getAllCooldowns(),
+          nearGoldenDurian: tacticalManager.isNearGoldenDurian(player.position),
+          whistleMarks: tacticalManager.getWhistleMarks(),
+          smokes: latestTacticalSnapshot.smokes,
+          traps: latestTacticalSnapshot.traps,
+        }
       );
 
       touchControls.update(
         telemetry,
         snapshot,
-        gameStarted && !shopModal.isOpen() && !authOverlay.isOpen()
+        gameStarted &&
+          !shopModal.isOpen() &&
+          !authOverlay.isOpen() &&
+          !leaderboardModal.isOpen()
       );
     }
   });

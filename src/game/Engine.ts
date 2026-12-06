@@ -23,6 +23,8 @@ export class Engine {
   private currentPixelRatio = 1.0;
   private lowFpsStrikes = 0;
   private highRefreshDisplay = false;
+  private readonly hemiLight: THREE.HemisphereLight;
+  private bloodMoonActive = false;
   private stats: EngineStats = {
     fps: 60,
     frameTimeMs: 16.6,
@@ -72,11 +74,30 @@ export class Engine {
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.container.appendChild(this.renderer.domElement);
 
-    // 4. Pitch-Black Night Lighting Rig (Sun/sunset completely disabled; ultra-low ambient ~0.07)
-    const hemiLight = new THREE.HemisphereLight(0x1b2942, 0x05070c, 0.07);
-    this.scene.add(hemiLight);
+    // 4. Pitch-Black Night Lighting Rig (tints eerie crimson during Blood Moon!)
+    this.hemiLight = new THREE.HemisphereLight(0x1b2942, 0x05070c, 0.07);
+    this.scene.add(this.hemiLight);
 
     window.addEventListener('resize', this.handleResize);
+  }
+
+  public setBloodMoonMode(active: boolean): void {
+    if (this.bloodMoonActive === active) return;
+    this.bloodMoonActive = active;
+    const bgHex = active ? 0x19050b : 0x020408;
+    (this.scene.background as THREE.Color).setHex(bgHex);
+    if (this.scene.fog instanceof THREE.Fog) {
+      this.scene.fog.color.setHex(bgHex);
+    }
+    if (active) {
+      this.hemiLight.color.setHex(0x881337);
+      this.hemiLight.groundColor.setHex(0x1f050a);
+      this.hemiLight.intensity = 0.16;
+    } else {
+      this.hemiLight.color.setHex(0x1b2942);
+      this.hemiLight.groundColor.setHex(0x05070c);
+      this.hemiLight.intensity = 0.07;
+    }
   }
 
   /**
