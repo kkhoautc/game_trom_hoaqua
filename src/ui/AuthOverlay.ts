@@ -5,7 +5,10 @@ import type {
   RoomSummary,
   UserProfiles,
 } from '../network/ApiClient';
-import type { RoomJoinOptions } from '../network/SocketClient';
+import type {
+  MatchmakingStatusPayload,
+  RoomJoinOptions,
+} from '../network/SocketClient';
 import {
   CHARACTER_CATALOG,
   getSavedCharacterFileName,
@@ -40,9 +43,16 @@ export interface AuthOverlayCallbacks {
   onGuestUpgraded?: (data: GuestUpgradeSuccess) => void;
   onCloseUpgradeInMatch?: () => void;
   onOpenLeaderboard?: () => void;
+  onOpenDonate?: () => void;
+  onCancelMatchmaking?: () => void;
 }
 
-type OverlayView = 'auth' | 'role_select' | 'offline_character' | 'upgrade_guest';
+type OverlayView =
+  | 'auth'
+  | 'role_select'
+  | 'offline_character'
+  | 'upgrade_guest'
+  | 'matchmaking';
 type AuthTab = 'login' | 'register';
 type RoomSelectMode = 'public' | 'private_create' | 'join_code';
 
@@ -75,6 +85,10 @@ export class AuthOverlay {
   private totalOnlinePlayers = 0;
   private loadingRooms = false;
 
+  // 10-second Matchmaking Queue UI state
+  private matchmakingRole: PlayerRole = 'thief';
+  private matchmakingStatus: MatchmakingStatusPayload | null = null;
+
   // Character selector + 3D preview turntable state
   private selectedCharacterFile: string = getSavedCharacterFileName();
   private searchQuery = '';
@@ -90,7 +104,7 @@ export class AuthOverlay {
     this.overlay = document.createElement('div');
     this.overlay.id = 'auth-overlay';
     this.overlay.className =
-      'pointer-events-auto touch-scroll-y fixed inset-0 z-50 flex items-center justify-center bg-[#020408]/92 p-2.5 sm:p-4 overflow-y-auto';
+      'pointer-events-auto touch-scroll-y fixed inset-0 z-50 flex items-center justify-center bg-[#040712] p-2.5 sm:p-4 overflow-y-auto';
     parent.appendChild(this.overlay);
 
     // Detect ?room=ABCD invite query param immediately!
@@ -150,6 +164,53 @@ export class AuthOverlay {
     this.render();
     if (this.view === 'role_select') {
       void this.refreshPublicRooms();
+    }
+  }
+
+  public showMatchmaking(role: PlayerRole, initialStatus?: MatchmakingStatusPayload | null): void {
+    this.isVisible = true;
+    this.view = 'matchmaking';
+    this.matchmakingRole = role;
+    this.matchmakingStatus = initialStatus ?? {
+      remainingSec: 10,
+      totalSec: 10,
+      queuedCount: 1,
+      guardCount: role === 'guard' ? 1 : 0,
+      thiefCount: role === 'thief' ? 1 : 0,
+      players: this.user ? [{ username: this.user.username, role }] : [],
+    };
+    this.errorMessage = '';
+    this.overlay.classList.remove('hidden');
+    this.render();
+  }
+
+  public updateMatchmakingStatus(status: MatchmakingStatusPayload): void {
+    this.matchmakingStatus = status;
+    if (!this.isVisible || this.view !== 'matchmaking') {
+      this.isVisible = true;
+      this.view = 'matchmaking';
+      this.overlay.classList.remove('hidden');
+      this.render();
+      return;
+    }
+
+    // Fast DOM update without flickering the card!
+    const secEl = document.getElementById('mm-countdown-sec');
+    const barEl = document.getElementById('mm-progress-bar');
+    const countEl = document.getElementById('mm-player-count');
+    const listEl = document.getElementById('mm-players-list');
+
+    if (secEl && barEl && countEl && listEl) {
+      secEl.textContent = `${status.remainingSec}s`;
+      const pct = Math.min(
+        100,
+        Math.max(0, ((status.totalSec - status.remainingSec) / Math.max(1, status.totalSec)) * 100)
+      );
+      barEl.style.width = `${pct.toFixed(1)}%`;
+      countEl.textContent = `👥 ${status.queuedCount} người chơi cùng ghép trận (${status.guardCount} 🔦 Bảo Vệ · ${status.thiefCount} 🌽 Trộm)`;
+      listEl.innerHTML = this.renderMatchmakingPlayersHtml(status.players);
+    } else {
+      this.render();
     }
   }
 
@@ -519,7 +580,7 @@ export class AuthOverlay {
                         ? 'bg-emerald-400/25 border-emerald-300 text-emerald-100'
                         : 'bg-white/6 hover:bg-white/14 border-white/12 text-white/75'
                     }"
-                  >⚡ Tự động ghép nhanh</button>
+                  >⚡ Ghép trận (10s)</button>
                   <div id="public-rooms-chips" class="flex flex-wrap items-center gap-1.5">
                     ${publicRoomsHtml}
                   </div>
@@ -734,24 +795,131 @@ export class AuthOverlay {
           </button>
         </form>
 
-        <div class="mt-4 pt-3 border-t border-white/10 grid grid-cols-2 gap-2">
+        <div class="mt-4 pt-3 border-t border-white/10 grid grid-cols-3 gap-1.5">
           <button
             type="button"
             id="auth-offline-btn"
-            class="py-2 px-2 rounded-xl bg-white/8 hover:bg-white/15 border border-white/15 text-[11px] font-bold text-white/80 tracking-wide transition cursor-pointer flex items-center justify-center gap-1.5 truncate"
+            class="py-2 px-1.5 rounded-xl bg-white/8 hover:bg-white/15 border border-white/15 text-[11px] font-bold text-white/80 tracking-wide transition cursor-pointer flex items-center justify-center gap-1 truncate"
+            title="Chơi Offline (${this.escapeHtml(curChar.displayName)})"
           >
             <span>🎮</span>
-            <span class="truncate">Offline (${this.escapeHtml(curChar.displayName)})</span>
+            <span class="truncate">Offline</span>
           </button>
           <button
             type="button"
             id="auth-leaderboard-btn"
-            class="py-2 px-2 rounded-xl bg-amber-400/16 hover:bg-amber-400/28 border border-amber-300/45 text-[11px] font-extrabold text-amber-200 tracking-wide transition cursor-pointer flex items-center justify-center gap-1.5"
+            class="py-2 px-1.5 rounded-xl bg-amber-400/16 hover:bg-amber-400/28 border border-amber-300/45 text-[11px] font-extrabold text-amber-200 tracking-wide transition cursor-pointer flex items-center justify-center gap-1"
           >
             <span>🏆</span>
-            <span>Bảng Xếp Hạng</span>
+            <span>BXH</span>
+          </button>
+          <button
+            type="button"
+            id="auth-donate-btn"
+            class="py-2 px-1.5 rounded-xl bg-pink-500/22 hover:bg-pink-500/36 border border-pink-400/55 text-[11px] font-extrabold text-pink-100 tracking-wide transition cursor-pointer flex items-center justify-center gap-1 shadow-[0_0_16px_rgba(236,72,153,0.22)]"
+            title="Ủng hộ tác giả qua VietQR MB Bank"
+          >
+            <span>💝</span>
+            <span>Donate</span>
           </button>
         </div>
+      </div>
+    `;
+  }
+
+  private renderMatchmakingPlayersHtml(
+    players: Array<{ username: string; role: PlayerRole }>
+  ): string {
+    if (!players || players.length === 0) {
+      return `<span class="text-xs text-white/50">Đang kết nối hàng chờ ghép trận...</span>`;
+    }
+    return players
+      .map((p) => {
+        const isGuard = p.role === 'guard';
+        return `
+          <span class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full border text-xs font-bold ${
+            isGuard
+              ? 'bg-sky-500/18 border-sky-400/45 text-sky-100'
+              : 'bg-amber-500/18 border-amber-400/45 text-amber-100'
+          }">
+            <span>${isGuard ? '🔦' : '🌽'}</span>
+            <span>${this.escapeHtml(p.username)}</span>
+          </span>
+        `;
+      })
+      .join('');
+  }
+
+  private renderMatchmakingView(): string {
+    const st = this.matchmakingStatus ?? {
+      remainingSec: 10,
+      totalSec: 10,
+      queuedCount: 1,
+      guardCount: this.matchmakingRole === 'guard' ? 1 : 0,
+      thiefCount: this.matchmakingRole === 'thief' ? 1 : 0,
+      players: this.user ? [{ username: this.user.username, role: this.matchmakingRole }] : [],
+    };
+    const pct = Math.min(
+      100,
+      Math.max(0, ((st.totalSec - st.remainingSec) / Math.max(1, st.totalSec)) * 100)
+    );
+    const isGuard = this.matchmakingRole === 'guard';
+
+    return `
+      <div class="w-full max-w-md rounded-3xl bg-[#0e1324] border-2 ${
+        isGuard ? 'border-sky-400/50' : 'border-amber-400/50'
+      } shadow-[0_24px_100px_rgba(0,0,0,0.95)] p-6 text-white text-center">
+        <span class="inline-flex items-center gap-1.5 px-3 py-1 rounded-full ${
+          isGuard
+            ? 'bg-sky-500/20 border border-sky-400/45 text-sky-200'
+            : 'bg-amber-500/20 border border-amber-400/45 text-amber-200'
+        } text-[11px] font-extrabold uppercase tracking-wider">
+          ${isGuard ? '🔦 Phe Bảo Vệ' : '🌽 Phe Ăn Trộm'} • Ghép Trận 10 Giây
+        </span>
+
+        <h2 class="text-xl sm:text-2xl font-black tracking-tight text-white mt-3">
+          ĐANG TÌM GHÉP TRẬN...
+        </h2>
+
+        <!-- Spinning Radar + Countdown Circle -->
+        <div class="relative mx-auto mt-5 w-32 h-32 flex items-center justify-center">
+          <div class="absolute inset-0 rounded-full border-4 border-white/10"></div>
+          <div class="absolute inset-0 rounded-full border-4 border-t-emerald-400 border-r-amber-300 border-b-transparent border-l-transparent animate-spin"></div>
+          <div class="relative flex flex-col items-center justify-center">
+            <span id="mm-countdown-sec" class="font-mono text-4xl font-black text-emerald-300 leading-none">${st.remainingSec}s</span>
+            <span class="text-[10px] uppercase tracking-wider text-white/55 mt-1 font-bold">vào trận mới</span>
+          </div>
+        </div>
+
+        <!-- Smooth 10s Progress Bar -->
+        <div class="mt-5 w-full h-2.5 rounded-full bg-white/10 overflow-hidden">
+          <div
+            id="mm-progress-bar"
+            class="h-full rounded-full bg-gradient-to-r from-emerald-400 via-teal-300 to-amber-300 transition-[width] duration-300"
+            style="width: ${pct.toFixed(1)}%"
+          ></div>
+        </div>
+
+        <!-- Live Matched Humans Pool -->
+        <div class="mt-4 rounded-2xl bg-black/45 border border-white/12 p-3.5 text-left">
+          <div id="mm-player-count" class="text-xs font-extrabold text-emerald-300">
+            👥 ${st.queuedCount} người chơi cùng ghép trận (${st.guardCount} 🔦 Bảo Vệ · ${st.thiefCount} 🌽 Trộm)
+          </div>
+          <div id="mm-players-list" class="mt-2.5 flex flex-wrap gap-1.5">
+            ${this.renderMatchmakingPlayersHtml(st.players)}
+          </div>
+          <p class="mt-2.5 text-[11px] text-white/55 leading-relaxed">
+            Người chơi ghép trận trong 10 giây này sẽ <strong class="text-white/85">vào chung 1 phòng mới (10:00)</strong>. Các vị trí còn trống sẽ tự động bù Bot chuẩn <strong class="text-amber-200">10 Bảo vệ / 5 Trộm</strong>.
+          </p>
+        </div>
+
+        <button
+          type="button"
+          id="btn-cancel-matchmaking"
+          class="mt-5 w-full py-2.5 rounded-xl bg-rose-500/20 hover:bg-rose-500/35 border border-rose-400/50 text-xs font-extrabold text-rose-100 uppercase tracking-wider cursor-pointer transition"
+        >
+          ✕ Hủy tìm trận
+        </button>
       </div>
     `;
   }
@@ -900,17 +1068,6 @@ export class AuthOverlay {
     const guard = profiles.guard;
     const isGuest = Boolean(user.isGuest);
 
-    const unlockedToolsCount =
-      (thief.upgrades.hasKnife ? 1 : 0) + (thief.upgrades.hasStick ? 1 : 0);
-    const thiefUpgradeSum =
-      thief.upgrades.backpackLevel +
-      thief.upgrades.toolLevel +
-      thief.upgrades.bootsLevel +
-      thief.upgrades.armorLevel;
-
-    const guardFlashRange = 36 + guard.upgrades.flashlightLevel * 8;
-    const guardFlashDeg = 22 + guard.upgrades.flashlightLevel * 2;
-
     return `
       <div class="w-full max-w-5xl max-h-[95vh] overflow-y-auto touch-scroll-y rounded-3xl bg-[#0e1220] border border-white/15 shadow-[0_24px_95px_rgba(0,0,0,0.92)] p-4 sm:p-5 text-white">
         <!-- Top Account Header -->
@@ -945,6 +1102,14 @@ export class AuthOverlay {
                 `
                 : ''
             }
+            <button
+              type="button"
+              id="role-donate-btn"
+              class="px-3 py-1.5 rounded-xl bg-pink-500/22 hover:bg-pink-500/36 border border-pink-400/55 text-xs font-extrabold text-pink-100 cursor-pointer transition"
+              title="Ủng hộ tác giả qua VietQR MB Bank"
+            >
+              💝 Donate
+            </button>
             <button
               type="button"
               id="role-leaderboard-btn"
@@ -1005,12 +1170,12 @@ export class AuthOverlay {
                 <span class="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-amber-400/20 border border-amber-300/40 text-[10px] font-extrabold uppercase text-amber-200">
                   🌽 Lén Lút & Hái Trộm
                 </span>
-                <span class="font-mono font-extrabold text-base text-amber-300">$${thief.money}</span>
+                <span class="font-mono font-bold text-[11px] text-amber-200">⏱️ Trận 10p • Khởi đầu $0</span>
               </div>
               <h3 class="text-base sm:text-lg font-black text-amber-100 mt-1.5">PHE ĂN TRỘM</h3>
               <div class="mt-2 rounded-xl bg-black/45 border border-white/10 p-2 flex flex-wrap items-center justify-between gap-2 text-[11px]">
-                <span class="text-emerald-300 font-bold">Dụng cụ: ${unlockedToolsCount}/2 (${thief.upgrades.hasKnife ? 'Dao ✓' : 'Dao 🔒'} · ${thief.upgrades.hasStick ? 'Gậy ✓' : 'Gậy 🔒'})</span>
-                <span class="font-mono text-amber-200">Lv.${thiefUpgradeSum} · Balo ${12 + thief.upgrades.backpackLevel * 8}</span>
+                <span class="text-emerald-300 font-bold">Tổng kiếm: $${thief.stats.totalEarned}</span>
+                <span class="font-mono text-amber-200">🌾 Đã trộm: ${thief.stats.cropsStolen} nông sản</span>
               </div>
             </div>
             <button
@@ -1029,15 +1194,13 @@ export class AuthOverlay {
                 <span class="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-sky-400/20 border border-sky-300/40 text-[10px] font-extrabold uppercase text-sky-200">
                   🔦 Tuần Tra & Truy Bắt
                 </span>
-                <span class="font-mono font-extrabold text-base text-sky-300">$${guard.money}</span>
+                <span class="font-mono font-bold text-[11px] text-sky-200">⏱️ Trận 10p • Khởi đầu $0</span>
               </div>
               <h3 class="text-base sm:text-lg font-black text-sky-100 mt-1.5">PHE BẢO VỆ</h3>
               <div class="mt-2 rounded-xl bg-black/45 border border-white/10 p-2 flex flex-wrap items-center justify-between gap-2 text-[11px]">
-                <span class="font-mono text-sky-300">🔦 Lv.${guard.upgrades.flashlightLevel} (${guardFlashRange}m·${guardFlashDeg}°)</span>
-                <span class="font-mono ${guard.upgrades.hasDog ? 'text-emerald-300 font-bold' : 'text-white/55'}">
-                  🐺 ${guard.upgrades.hasDog ? `Sói Lv.${guard.upgrades.dogLevel}/5` : 'Chưa mua ($150)'}
-                </span>
-                <span class="font-mono text-sky-200">Bắt: ${guard.stats.thievesCaught}</span>
+                <span class="font-mono text-sky-300">🎯 Đã bắt: ${guard.stats.thievesCaught} trộm</span>
+                <span class="font-mono text-cyan-200">💥 Bắn trúng: ${guard.stats.hitsLanded}</span>
+                <span class="font-mono text-amber-200">Tổng kiếm: $${guard.stats.totalEarned}</span>
               </div>
             </div>
             <button
@@ -1056,7 +1219,9 @@ export class AuthOverlay {
   private render(): void {
     this.destroyPreview();
 
-    if (this.view === 'upgrade_guest') {
+    if (this.view === 'matchmaking') {
+      this.overlay.innerHTML = this.renderMatchmakingView();
+    } else if (this.view === 'upgrade_guest') {
       this.overlay.innerHTML = this.renderUpgradeGuestView();
     } else if (this.view === 'role_select' && this.user && this.profiles) {
       this.overlay.innerHTML = this.renderRoleSelectView();
@@ -1281,10 +1446,19 @@ export class AuthOverlay {
         this.callbacks.onOpenLeaderboard?.();
       });
 
+      document.getElementById('auth-donate-btn')?.addEventListener('click', () => {
+        this.callbacks.onOpenDonate?.();
+      });
+
       const form = document.getElementById('auth-form') as HTMLFormElement | null;
       form?.addEventListener('submit', (e) => {
         e.preventDefault();
         void this.handleSubmit();
+      });
+    } else if (this.view === 'matchmaking') {
+      document.getElementById('btn-cancel-matchmaking')?.addEventListener('click', () => {
+        this.callbacks.onCancelMatchmaking?.();
+        this.showRoleSelect('Đã hủy tìm ghép trận.');
       });
     } else if (this.view === 'upgrade_guest') {
       document.getElementById('btn-upgrade-cancel')?.addEventListener('click', () => {
@@ -1340,6 +1514,10 @@ export class AuthOverlay {
         this.showUpgradeGuest(false);
       });
 
+      document.getElementById('role-donate-btn')?.addEventListener('click', () => {
+        this.callbacks.onOpenDonate?.();
+      });
+
       document.getElementById('role-leaderboard-btn')?.addEventListener('click', () => {
         this.callbacks.onOpenLeaderboard?.();
       });
@@ -1385,10 +1563,12 @@ export class AuthOverlay {
       }
       return { ok: true, opts: { roomCode: code } };
     }
-    // Public mode: either chosen room or auto-match (undefined)
+    // Public mode: either explicit room code OR 10-second shared Matchmaking Queue!
     return {
       ok: true,
-      opts: this.selectedPublicRoomCode ? { roomCode: this.selectedPublicRoomCode } : {},
+      opts: this.selectedPublicRoomCode
+        ? { roomCode: this.selectedPublicRoomCode, useMatchmaking: false }
+        : { useMatchmaking: true },
     };
   }
 
@@ -1408,7 +1588,11 @@ export class AuthOverlay {
       return;
     }
 
-    this.hide();
+    if (roomCheck.opts.useMatchmaking) {
+      this.showMatchmaking(role);
+    } else {
+      this.hide();
+    }
     this.callbacks.onSelectOnlineRole({
       token,
       user: this.user,
@@ -1434,9 +1618,13 @@ export class AuthOverlay {
 
       if (instantJoin) {
         const roomOptions: RoomJoinOptions = this.invitedRoomCode
-          ? { roomCode: this.invitedRoomCode }
-          : {};
-        this.hide();
+          ? { roomCode: this.invitedRoomCode, useMatchmaking: false }
+          : { useMatchmaking: true };
+        if (roomOptions.useMatchmaking) {
+          this.showMatchmaking('thief');
+        } else {
+          this.hide();
+        }
         this.callbacks.onSelectOnlineRole({
           token: res.token,
           user: res.user,

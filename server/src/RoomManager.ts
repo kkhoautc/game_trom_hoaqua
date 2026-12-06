@@ -1,14 +1,27 @@
 import type { Server as SocketIOServer, Socket } from 'socket.io';
-import { verifyJwtToken } from './auth';
+import { verifyJwtToken, type JwtPayload } from './auth';
 import { GameRoom, MAX_PLAYERS_PER_ROOM, type RoomSummary } from './GameRoom';
 import type { PlayerRole } from './profile';
 
 const PRIVATE_CODE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 const IDLE_ROOM_TTL_MS = 5 * 60 * 1000; // Dispose idle private & extra public rooms after 5 min
+const MATCHMAKING_WAIT_SEC = 10; // Shared 10-second matchmaking window
+
+interface QueuedMatchPlayer {
+  socket: Socket;
+  auth: JwtPayload;
+  role: PlayerRole;
+  characterModel?: string;
+  joinedAt: number;
+}
 
 export class RoomManager {
   private readonly rooms = new Map<string, GameRoom>();
   private readonly socketToRoom = new Map<string, GameRoom>();
+  private readonly matchQueue = new Map<string, QueuedMatchPlayer>();
+  private matchQueueDeadline = 0;
+  private matchQueueLastSec = -1;
+  private matchQueueTimer: NodeJS.Timeout | null = null;
   private readonly gcTimer: NodeJS.Timeout;
 
   constructor(private readonly io: SocketIOServer) {
@@ -113,8 +126,227 @@ export class RoomManager {
     this.socketToRoom.delete(socketId);
   }
 
+  private getMatchmakingStatusPayload() {
+    let guardCount = 0;
+    let thiefCount = 0;
+    const players: Array<{ username: string; role: PlayerRole }> = [];
+    for (const q of this.matchQueue.values()) {
+      if (q.role === 'guard') guardCount++;
+      else thiefCount++;
+      players.push({ username: q.auth.username, role: q.role });
+    }
+    const remainingSec = Math.max(
+      0,
+      Math.ceil((this.matchQueueDeadline - Date.now()) / 1000)
+    );
+    return {
+      remainingSec,
+      totalSec: MATCHMAKING_WAIT_SEC,
+      queuedCount: this.matchQueue.size,
+      guardCount,
+      thiefCount,
+      players,
+    };
+  }
+
+  private broadcastMatchmakingStatus(): void {
+    if (this.matchQueue.size === 0) return;
+    const payload = this.getMatchmakingStatusPayload();
+    for (const q of this.matchQueue.values()) {
+      if (q.socket.connected) {
+        q.socket.emit('matchmaking:status', payload);
+      }
+    }
+  }
+
+  private removeFromMatchQueue(socketId: string, notifyOthers = true): boolean {
+    if (!this.matchQueue.delete(socketId)) return false;
+    if (this.matchQueue.size === 0) {
+      if (this.matchQueueTimer) {
+        clearInterval(this.matchQueueTimer);
+        this.matchQueueTimer = null;
+      }
+      this.matchQueueDeadline = 0;
+      this.matchQueueLastSec = -1;
+    } else if (notifyOthers) {
+      this.broadcastMatchmakingStatus();
+    }
+    return true;
+  }
+
+  private allocateFreshPublicRoomForBatch(): GameRoom {
+    // Reuse an existing EMPTY public room (reset cleanly to 10:00) or spin up PUB-2, PUB-3...
+    for (const room of this.rooms.values()) {
+      if (!room.isPrivate && room.getPlayerCount() === 0) {
+        room.resetForFreshMatch();
+        return room;
+      }
+    }
+    let idx = 1;
+    while (this.rooms.has(`PUB-${idx}`)) idx++;
+    return this.createRoomInternal(`PUB-${idx}`, false);
+  }
+
+  private async launchMatchedBatch(): Promise<void> {
+    if (this.matchQueueTimer) {
+      clearInterval(this.matchQueueTimer);
+      this.matchQueueTimer = null;
+    }
+    this.matchQueueDeadline = 0;
+    this.matchQueueLastSec = -1;
+
+    const batch = Array.from(this.matchQueue.values()).filter((q) => q.socket.connected);
+    this.matchQueue.clear();
+    if (batch.length === 0) return;
+
+    const targetRoom = this.allocateFreshPublicRoomForBatch();
+    console.log(
+      `[RoomManager] 🎯 Ghép trận hoàn tất (${batch.length} người chơi) -> Phòng ${targetRoom.roomCode} (10:00 mới)`
+    );
+
+    for (const q of batch) {
+      if (!q.socket.connected) continue;
+      try {
+        this.leaveCurrentRoom(q.socket.id);
+        if (!q.auth.isGuest) {
+          for (const r of this.rooms.values()) {
+            r.kickDuplicateUser(q.auth.userId, q.socket.id);
+          }
+        }
+        const joined = await targetRoom.addPlayer(
+          q.socket,
+          q.auth,
+          q.role,
+          q.characterModel
+        );
+        if (joined) {
+          this.socketToRoom.set(q.socket.id, targetRoom);
+        }
+      } catch (err) {
+        q.socket.emit('join_error', {
+          error:
+            err instanceof Error
+              ? err.message
+              : 'Không thể ghép vào phòng chơi online.',
+        });
+      }
+    }
+  }
+
+  private ensureMatchQueueTicker(): void {
+    if (this.matchQueueTimer) return;
+    this.matchQueueTimer = setInterval(() => {
+      // Prune disconnected sockets first
+      for (const [sid, q] of this.matchQueue.entries()) {
+        if (!q.socket.connected) {
+          this.matchQueue.delete(sid);
+        }
+      }
+      if (this.matchQueue.size === 0) {
+        if (this.matchQueueTimer) {
+          clearInterval(this.matchQueueTimer);
+          this.matchQueueTimer = null;
+        }
+        this.matchQueueDeadline = 0;
+        this.matchQueueLastSec = -1;
+        return;
+      }
+
+      const remSec = Math.max(0, Math.ceil((this.matchQueueDeadline - Date.now()) / 1000));
+      if (Date.now() >= this.matchQueueDeadline || this.matchQueue.size >= MAX_PLAYERS_PER_ROOM) {
+        void this.launchMatchedBatch();
+        return;
+      }
+
+      if (remSec !== this.matchQueueLastSec) {
+        this.matchQueueLastSec = remSec;
+        this.broadcastMatchmakingStatus();
+      }
+    }, 250);
+  }
+
   private bindSocket(socket: Socket): void {
     console.log(`[Socket.IO] Connected: ${socket.id}`);
+
+    // 10-second shared Multiplayer Matchmaking Queue (players queuing together enter the SAME fresh 10:00 room!)
+    socket.on(
+      'matchmaking:join',
+      (
+        payload:
+          | {
+              token?: string;
+              role?: PlayerRole;
+              characterModel?: string;
+            }
+          | undefined
+      ) => {
+        try {
+          const token = payload?.token;
+          const role = payload?.role;
+          if (!token || (role !== 'thief' && role !== 'guard')) {
+            socket.emit('join_error', {
+              error: 'Thiếu token xác thực hoặc phe không hợp lệ.',
+            });
+            return;
+          }
+
+          const auth = verifyJwtToken(token);
+          this.leaveCurrentRoom(socket.id);
+          this.removeFromMatchQueue(socket.id, false);
+
+          // Prevent same registered account queuing twice in two tabs
+          if (!auth.isGuest) {
+            for (const [sid, existing] of this.matchQueue.entries()) {
+              if (existing.auth.userId === auth.userId && sid !== socket.id) {
+                existing.socket.emit('matchmaking:cancelled', {
+                  reason: 'Tài khoản của bạn vừa tìm trận ở một tab khác.',
+                });
+                this.matchQueue.delete(sid);
+              }
+            }
+          }
+
+          const wasEmpty = this.matchQueue.size === 0;
+          this.matchQueue.set(socket.id, {
+            socket,
+            auth,
+            role,
+            characterModel: payload?.characterModel,
+            joinedAt: Date.now(),
+          });
+
+          if (wasEmpty) {
+            this.matchQueueDeadline = Date.now() + MATCHMAKING_WAIT_SEC * 1000;
+            this.matchQueueLastSec = MATCHMAKING_WAIT_SEC;
+            this.ensureMatchQueueTicker();
+          }
+
+          console.log(
+            `[Matchmaking] + ${auth.username} (${role}) | Hàng chờ: ${this.matchQueue.size}/${MAX_PLAYERS_PER_ROOM} (còn ${Math.max(0, Math.ceil((this.matchQueueDeadline - Date.now()) / 1000))}s)`
+          );
+
+          this.broadcastMatchmakingStatus();
+
+          if (this.matchQueue.size >= MAX_PLAYERS_PER_ROOM) {
+            void this.launchMatchedBatch();
+          }
+        } catch (err) {
+          socket.emit('join_error', {
+            error:
+              err instanceof Error
+                ? err.message
+                : 'Không thể bắt đầu tìm ghép trận.',
+          });
+        }
+      }
+    );
+
+    socket.on('matchmaking:cancel', () => {
+      const removed = this.removeFromMatchQueue(socket.id, true);
+      if (removed) {
+        socket.emit('matchmaking:cancelled', { reason: 'Đã hủy tìm trận.' });
+      }
+    });
 
     socket.on(
       'join_game',
@@ -141,7 +373,8 @@ export class RoomManager {
 
           const auth = verifyJwtToken(token);
 
-          // Leave any prior room cleanly before joining target room
+          // Leave any prior room or matchmaking queue cleanly before joining target room
+          this.removeFromMatchQueue(socket.id, true);
           this.leaveCurrentRoom(socket.id);
 
           // Ensure registered accounts only occupy 1 room/tab across the entire server
@@ -310,10 +543,12 @@ export class RoomManager {
     });
 
     socket.on('leave_game', () => {
+      this.removeFromMatchQueue(socket.id, true);
       this.leaveCurrentRoom(socket.id);
     });
 
     socket.on('disconnect', () => {
+      this.removeFromMatchQueue(socket.id, true);
       this.leaveCurrentRoom(socket.id);
       console.log(`[Socket.IO] Disconnected: ${socket.id}`);
     });
@@ -333,6 +568,11 @@ export class RoomManager {
 
   public dispose(): void {
     clearInterval(this.gcTimer);
+    if (this.matchQueueTimer) {
+      clearInterval(this.matchQueueTimer);
+      this.matchQueueTimer = null;
+    }
+    this.matchQueue.clear();
     for (const room of this.rooms.values()) {
       room.dispose();
     }

@@ -23,11 +23,15 @@ import type {
   TacticalWorldSnapshot,
 } from './types';
 import { AuthOverlay, type OnlineSessionSelection } from './ui/AuthOverlay';
+import { DonateModal } from './ui/DonateModal';
 import { HUD } from './ui/HUD';
 import { LeaderboardModal } from './ui/LeaderboardModal';
 import { MatchSummaryModal } from './ui/MatchSummaryModal';
+import { PauseMenuModal } from './ui/PauseMenuModal';
 import { ShopModal } from './ui/ShopModal';
 import { TouchControls } from './ui/TouchControls';
+
+const MATCH_DURATION_SEC = 600; // 10 minutes per match (money & items reset each new match!)
 
 const OFFLINE_EMOTE_TEXT: Record<EmotePresetId, { text: string; danceSec: number }> = {
   mercy: { text: '😱 Tha em anh ơi!!', danceSec: 0 },
@@ -83,12 +87,12 @@ function bootstrap(): void {
   let currentUserIsGuest = false;
   let lastDamageSource = 'Trúng đạn!';
 
-  // Phase B: 6-Minute Match Loop + Dynamic Map Events + Tactical World State
+  // Phase B: 10-Minute Match Loop + Dynamic Map Events + Tactical World State (Match-Only Economy!)
   let currentMatchState: MatchStateSnapshot = {
     matchNumber: 1,
     phase: 'playing',
-    remainingSec: 360,
-    durationSec: 360,
+    remainingSec: MATCH_DURATION_SEC,
+    durationSec: MATCH_DURATION_SEC,
   };
   let currentMapEvent: MapEventState = {
     kind: 'none',
@@ -104,10 +108,10 @@ function bootstrap(): void {
     traps: [],
     whistleMarks: [],
   };
-  let offlineMatchSec = 360;
+  let offlineMatchSec = MATCH_DURATION_SEC;
   let offlineEventCooldown = 75;
   let offlineEventToggle: 'golden_durian' | 'blood_moon' = 'golden_durian';
-  let offlineStartMoney = 0;
+  let offlineEarnedInMatch = 0;
   let offlineCropsInMatch = 0;
   let offlineDuriansInMatch = 0;
 
@@ -122,10 +126,36 @@ function bootstrap(): void {
   let shopModal!: ShopModal;
   let leaderboardModal!: LeaderboardModal;
   let matchSummaryModal!: MatchSummaryModal;
+  let pauseMenuModal!: PauseMenuModal;
+  let donateModal!: DonateModal;
   let hud!: HUD;
   let touchControls!: TouchControls;
   let authOverlay!: AuthOverlay;
   const apiClient = new ApiClient();
+
+  const exitMatchToLobby = (notice?: string) => {
+    player.exitPointerLock();
+    hud.setEmoteMenuOpen(false);
+    hud.setGameplayVisible(false);
+    pauseMenuModal.close();
+    shopModal.close();
+    leaderboardModal.close();
+    matchSummaryModal.hide();
+    gameStarted = false;
+    isOnlineConnected = false;
+    currentRoomCode = '';
+    currentRoomIsPrivate = false;
+    player.setInputEnabled(false);
+    socketClient.leaveRoom();
+    remotePlayerManager.clearAll();
+    playerDogManager.clearAll();
+    onlineBotManager.clearAll();
+    offlineThiefBotManager.setEnabled(false);
+    tacticalManager.clearAll();
+    engine.setBloodMoonMode(false);
+    currentRoster = null;
+    void authOverlay.refreshAndShowRoleSelect(notice);
+  };
 
   const copyRoomInviteLink = async () => {
     if (!currentRoomCode) return;
@@ -291,6 +321,7 @@ function bootstrap(): void {
 
     const reward = Math.round(150 * currentMapEvent.rewardMultiplier);
     gameState.money += reward;
+    offlineEarnedInMatch += reward;
     offlineDuriansInMatch += 1;
     offlineCropsInMatch += 1;
     audio.playGoldenDurianChime();
@@ -313,6 +344,7 @@ function bootstrap(): void {
       onStartGame: () => {
         audio.unlock();
         gameStarted = true;
+        hud.setGameplayVisible(true);
         player.setInputEnabled(true);
         hud.pushToast(
           'Bạn đang ở giữa Rừng Ngô! Hái Ngô rồi tìm ánh đèn vàng Người Thu Mua.',
@@ -328,25 +360,12 @@ function bootstrap(): void {
         player.triggerPrimaryAction();
       },
       onSwitchRole: () => {
-        if (document.pointerLockElement) {
-          document.exitPointerLock();
+        exitMatchToLobby();
+      },
+      onOpenPauseMenu: () => {
+        if (gameStarted && !authOverlay.isOpen()) {
+          pauseMenuModal.open();
         }
-        shopModal.close();
-        gameStarted = false;
-        isOnlineConnected = false;
-        currentRoomCode = '';
-        currentRoomIsPrivate = false;
-        player.setInputEnabled(false);
-        socketClient.leaveRoom();
-        remotePlayerManager.clearAll();
-        playerDogManager.clearAll();
-        onlineBotManager.clearAll();
-        offlineThiefBotManager.setEnabled(false);
-        tacticalManager.clearAll();
-        engine.setBloodMoonMode(false);
-        matchSummaryModal.hide();
-        currentRoster = null;
-        void authOverlay.refreshAndShowRoleSelect();
       },
       onShareRoom: () => {
         void copyRoomInviteLink();
@@ -356,6 +375,7 @@ function bootstrap(): void {
         if (document.pointerLockElement) {
           document.exitPointerLock();
         }
+        hud.setEmoteMenuOpen(false);
         shopModal.close();
         player.setInputEnabled(false);
         authOverlay.showUpgradeGuest(true);
@@ -374,26 +394,65 @@ function bootstrap(): void {
       onSendEmote: (emoteId) => {
         triggerEmote(emoteId);
       },
+      onEmoteWheelOpenChange: (isOpen) => {
+        player?.setCameraMousePaused(isOpen);
+      },
       onClaimGoldenDurian: () => {
         void tryClaimGoldenDurian();
       },
       onOpenLeaderboard: () => {
+        hud.setEmoteMenuOpen(false);
+        player.exitPointerLock();
         leaderboardModal.open(player.role);
       },
     },
     audio.isMuted()
   );
   hud.hideStartScreen();
+  hud.setGameplayVisible(false);
 
   leaderboardModal = new LeaderboardModal(hudRoot, apiClient, {
     onOpenChange: (isOpen) => {
-      if (gameStarted && !authOverlay.isOpen() && !shopModal.isOpen()) {
+      if (
+        gameStarted &&
+        !authOverlay.isOpen() &&
+        !shopModal.isOpen() &&
+        !pauseMenuModal.isOpen()
+      ) {
         player.setInputEnabled(!isOpen);
       }
     },
   });
   matchSummaryModal = new MatchSummaryModal(hudRoot, {
     onOpenLeaderboard: () => leaderboardModal.open(player.role),
+  });
+  pauseMenuModal = new PauseMenuModal(hudRoot, audio, {
+    onOpenChange: (isOpen) => {
+      if (isOpen) {
+        hud.setEmoteMenuOpen(false);
+        player.exitPointerLock();
+      }
+      if (
+        gameStarted &&
+        !authOverlay.isOpen() &&
+        !shopModal.isOpen() &&
+        !leaderboardModal.isOpen()
+      ) {
+        player.setInputEnabled(!isOpen);
+      }
+    },
+    onAudioChanged: (muted) => {
+      hud.setMutedVisual(muted);
+    },
+    onExitMatch: () => {
+      exitMatchToLobby('Đã thoát trận về sảnh chờ.');
+    },
+  });
+  donateModal = new DonateModal(hudRoot, {
+    onCopied: (msg) => {
+      audio.playCashRegister();
+      hud.pushToast(msg, 'crop');
+    },
   });
 
   // 4b. Mobile Multi-Touch Virtual Joystick & Action Buttons
@@ -461,11 +520,17 @@ function bootstrap(): void {
         if (type === 'durian') offlineDuriansInMatch += amount;
       }
     },
+    onSold: (earned) => {
+      if (!isOnlineConnected) {
+        offlineEarnedInMatch += earned;
+      }
+    },
   });
 
-  // 6. Initialize Dual-Mode ShopModal (Thief Shop + Guard Shop + Immediate Neon PostgreSQL Sync)
+  // 6. Initialize Dual-Mode ShopModal (Thief Shop + Guard Shop — Match-Only Economy!)
   shopModal = new ShopModal(hudRoot, gameState, audio, {
     onOpenChange: (isOpen) => {
+      if (isOpen) hud.setEmoteMenuOpen(false);
       player.setInputEnabled(gameStarted && !isOpen);
     },
     onNotice: (msg, kind) => {
@@ -614,6 +679,28 @@ function bootstrap(): void {
           socketClient.emitShoot(origin, dir, speed);
         }
       },
+      onPointerLockChange: (locked, byBrowserEscape) => {
+        if (!gameStarted) return;
+        if (
+          !locked &&
+          byBrowserEscape &&
+          !authOverlay.isOpen() &&
+          !shopModal.isOpen() &&
+          !leaderboardModal.isOpen() &&
+          !pauseMenuModal.isOpen() &&
+          !hud.isEmoteMenuOpen() &&
+          !donateModal.isOpen()
+        ) {
+          pauseMenuModal.open();
+          return;
+        }
+        hud.pushToast(
+          locked
+            ? '🔒 Đã ghim chuột — Bấm [Ctrl] lần nữa để thoát chuột'
+            : '🔓 Đã thoát chuột — Bấm [Ctrl] để ghim lại',
+          'info'
+        );
+      },
     }
   );
   player.setInputEnabled(false);
@@ -668,9 +755,19 @@ function bootstrap(): void {
     },
   });
 
-  // 8c. Realtime Socket.IO Client (Sync 20Hz Players + 12.5Hz 10/5 Bot Backfill + PvP + Wolves + Neon DB)
+  // 8c. Realtime Socket.IO Client (Sync 20Hz Players + 12.5Hz 10/5 Bot Backfill + 10s Matchmaking + PvP)
   socketClient = new SocketClient({
+    onMatchmakingStatus: (status) => {
+      authOverlay.updateMatchmakingStatus(status);
+    },
+    onMatchmakingCancelled: (reason) => {
+      hud.setGameplayVisible(false);
+      authOverlay.showRoleSelect(reason ?? 'Đã hủy tìm trận.');
+    },
     onRoomInit: (payload) => {
+      authOverlay.hide();
+      pauseMenuModal.close();
+      donateModal.close();
       isOnlineConnected = true;
       world.onlineCropSync = true;
       world.rebuild(payload.mapSeed);
@@ -759,6 +856,10 @@ function bootstrap(): void {
       }
 
       gameStarted = true;
+      hud.setGameplayVisible(true);
+      pauseMenuModal.setSessionLabel(
+        payload.isPrivate ? `🔒 Phòng Riêng ${payload.roomCode}` : `🌐 Phòng ${payload.roomCode}`
+      );
       player.setInputEnabled(true);
 
       const rosterInfo = currentRoster
@@ -784,10 +885,11 @@ function bootstrap(): void {
     onJoinError: (message) => {
       isOnlineConnected = false;
       gameStarted = false;
+      hud.setGameplayVisible(false);
       player.setInputEnabled(false);
       audio.playError();
       hud.pushToast(message, 'danger');
-      authOverlay.showRoleSelect();
+      authOverlay.showRoleSelect(message);
     },
     onPlayerJoined: ({ player: joined, roster }) => {
       remotePlayerManager.addOrUpdatePlayer(joined, socketClient.getSelfSocketId());
@@ -964,14 +1066,54 @@ function bootstrap(): void {
       }
     },
     onMatchEnded: (summary) => {
+      player.exitPointerLock();
+      hud.setEmoteMenuOpen(false);
+      shopModal.close();
       audio.playMatchFanfare();
       matchSummaryModal.show(summary);
     },
-    onMatchStarted: ({ matchNumber }) => {
+    onMatchStarted: ({ matchNumber, durationSec, resetProfiles }) => {
       matchSummaryModal.hide();
+      shopModal.close();
+      hud.setEmoteMenuOpen(false);
       tacticalManager.clearAll();
       engine.setBloodMoonMode(false);
-      hud.pushToast(`🏁 VÁN ĐẤU #${matchNumber} (6 PHÚT) ĐÃ BẮT ĐẦU — CHIẾN THÔI!`, 'info');
+      world.respawnAllCrops();
+
+      // Match-only economy: wipe ALL money, backpack crops, tools, upgrades & Guard dogs!
+      gameState.resetForNewMatch();
+      const freshGuard: GuardProfile = resetProfiles?.guard ?? {
+        role: 'guard',
+        money: 0,
+        upgrades: { flashlightLevel: 0, hasDog: false, dogLevel: 0, bootsLevel: 0, gunLevel: 0 },
+        stats: activeGuardProfile?.stats ?? { thievesCaught: 0, hitsLanded: 0, totalEarned: 0 },
+      };
+      activeGuardProfile = freshGuard;
+
+      if (player.role === 'thief') {
+        if (resetProfiles?.thief) {
+          gameState.applyCloudThiefProfile(resetProfiles.thief);
+        }
+        player.setRole('thief');
+        player.syncEquippedWeaponMesh();
+      } else {
+        player.setRole('guard', freshGuard.upgrades);
+        playerDogManager.clearAll();
+      }
+
+      engine.setNightVisibilityRange(player.flashlightRange);
+      hud.updateGuardProfile(freshGuard);
+      shopModal.updateGuardProfile(freshGuard);
+      player.spawnAt(
+        world.getSpawnPointForRole(player.role),
+        player.role === 'thief'
+      );
+
+      const mins = Math.max(1, Math.round((durationSec || MATCH_DURATION_SEC) / 60));
+      hud.pushToast(
+        `🏁 VÁN ĐẤU #${matchNumber} (${mins} PHÚT) ĐÃ BẮT ĐẦU — Tiền & trang bị đã đặt lại về $0!`,
+        'info'
+      );
     },
     onMapEventState: (state) => {
       applyMapEventVisuals(state, true);
@@ -1031,9 +1173,10 @@ function bootstrap(): void {
       }
     },
     onSessionReplaced: (reason) => {
-      if (document.pointerLockElement) {
-        document.exitPointerLock();
-      }
+      player.exitPointerLock();
+      hud.setEmoteMenuOpen(false);
+      hud.setGameplayVisible(false);
+      pauseMenuModal.close();
       shopModal.close();
       isOnlineConnected = false;
       gameStarted = false;
@@ -1069,25 +1212,34 @@ function bootstrap(): void {
       engine.setBloodMoonMode(false);
       matchSummaryModal.hide();
       world.onlineCropSync = false;
+      world.respawnAllCrops();
       gameState.setOnlineCloudMode(false);
       npcManager.setHybridMode('offline_full');
       offlineThiefBotManager.setEnabled(true, 4);
       currentRoster = OFFLINE_DEFAULT_ROSTER;
-      currentMatchState = { matchNumber: 1, phase: 'playing', remainingSec: 360, durationSec: 360 };
-      offlineMatchSec = 360;
+      currentMatchState = {
+        matchNumber: 1,
+        phase: 'playing',
+        remainingSec: MATCH_DURATION_SEC,
+        durationSec: MATCH_DURATION_SEC,
+      };
+      offlineMatchSec = MATCH_DURATION_SEC;
       offlineEventCooldown = 75;
-      offlineStartMoney = gameState.money;
+      offlineEarnedInMatch = 0;
       offlineCropsInMatch = 0;
       offlineDuriansInMatch = 0;
       player.setRole('thief');
       player.setCharacterModel(characterModel);
+      player.spawnAt(world.getSpawnPointForRole('thief'), true);
       engine.setNightVisibilityRange(player.flashlightRange);
       shopModal.setSessionContext('thief', false, null);
       hud.setSessionMode('offline', 'thief');
       gameStarted = true;
+      hud.setGameplayVisible(true);
+      pauseMenuModal.setSessionLabel('🎮 Chế độ Offline');
       player.setInputEnabled(true);
       hud.pushToast(
-        '🎮 Chế độ Offline (10 Bảo vệ Bò + 4 Sói / 5 Trộm: bạn + 4 Bot)! Hái Ngô rồi tìm đèn vàng Người Thu Mua.',
+        '🎮 Ván Offline 10 phút (10 Bảo vệ Bò + 4 Sói / 5 Trộm)! Bấm [Ctrl] ghim/thoát chuột, [T] mở vòng Emoji.',
         'info'
       );
     },
@@ -1098,8 +1250,11 @@ function bootstrap(): void {
       currentUserIsGuest = Boolean(session.user.isGuest);
       player.setCharacterModel(session.characterModel);
       gameStarted = false;
+      hud.setGameplayVisible(false);
       player.setInputEnabled(false);
-      hud.pushToast('🌐 Đang đồng bộ bản đồ & vào phòng chơi Online...', 'info');
+      if (!session.roomOptions?.useMatchmaking) {
+        hud.pushToast('🌐 Đang đồng bộ bản đồ & vào phòng chơi Online...', 'info');
+      }
       socketClient.connectAndJoin(
         session.token,
         session.role,
@@ -1142,13 +1297,20 @@ function bootstrap(): void {
     onOpenLeaderboard: () => {
       leaderboardModal.open('thief');
     },
+    onOpenDonate: () => {
+      donateModal.open();
+    },
+    onCancelMatchmaking: () => {
+      socketClient.cancelMatchmaking();
+    },
   });
 
-  // Global shortcuts: [B] Shop, [M] Mute, [Z/X/C] Tactical Gadgets, [T] Emotes, [L] Leaderboard, [E] Golden Durian
+  // Global shortcuts: [ESC] Pause Menu, [B] Shop, [M] Mute, [Z/X/C] Tactical Gadgets, [T] Emotes, [L] Leaderboard, [E] Golden Durian
   window.addEventListener('keydown', (e) => {
     if (e.repeat) return;
     const target = e.target as HTMLElement | null;
     if (
+      donateModal.isOpen() ||
       authOverlay.isOpen() ||
       leaderboardModal.isOpen() ||
       target?.tagName === 'INPUT' ||
@@ -1156,15 +1318,36 @@ function bootstrap(): void {
     ) {
       return;
     }
+
+    if (e.code === 'Escape' && gameStarted) {
+      if (pauseMenuModal.isOpen()) {
+        e.preventDefault();
+        pauseMenuModal.close();
+        return;
+      }
+      if (!shopModal.isOpen() && !hud.isEmoteMenuOpen()) {
+        e.preventDefault();
+        pauseMenuModal.open();
+        return;
+      }
+      return;
+    }
+
+    if (pauseMenuModal.isOpen()) return;
+
+    if (e.code === 'KeyT' && gameStarted && !shopModal.isOpen()) {
+      e.preventDefault();
+      hud.handleKeyTDown();
+      return;
+    }
+    if (hud.isEmoteMenuOpen()) return;
     if (e.code === 'KeyB' && gameStarted) {
       e.preventDefault();
       tryOpenShop();
     } else if (e.code === 'KeyL') {
       e.preventDefault();
+      player.exitPointerLock();
       leaderboardModal.open(player.role);
-    } else if (e.code === 'KeyT' && gameStarted && !shopModal.isOpen()) {
-      e.preventDefault();
-      hud.toggleEmoteMenu();
     } else if (e.code === 'KeyZ' && gameStarted && !shopModal.isOpen()) {
       e.preventDefault();
       void triggerTacticalGadget(player.role === 'guard' ? 'trap' : 'bait');
@@ -1208,6 +1391,8 @@ function bootstrap(): void {
     shopModal,
     leaderboardModal,
     matchSummaryModal,
+    pauseMenuModal,
+    donateModal,
     apiClient,
     authOverlay,
     getOnlineSession: () => onlineSession,
@@ -1231,13 +1416,18 @@ function bootstrap(): void {
   let netSyncTimer = 0;
   let guardSensorSoundCooldown = 0;
 
-  // 9. High-FPS game loop (dynamic spatial culling + 20Hz Online sync + 10/5 Bot Backfill!)
+  // 9. High-FPS game loop (paused cleanly while in Lobby / Matchmaking Queue!)
   engine.addUpdateListener((dt, elapsed) => {
+    if (!gameStarted) {
+      touchControls.update(player.getTelemetry(), gameState.getSnapshot(), false);
+      return;
+    }
+
     const cullRadius = Math.max(66, player.flashlightRange + 26);
     world.update(dt, elapsed, player.position, cullRadius);
     player.update(dt);
 
-    if (gameStarted) {
+    {
       // Update 3D Tactical Gadgets, Map Events, Smoke Concealment & Floating Emotes
       tacticalManager.update(
         dt,
@@ -1410,9 +1600,12 @@ function bootstrap(): void {
           };
 
           if (offlineMatchSec <= 0) {
+            player.exitPointerLock();
+            hud.setEmoteMenuOpen(false);
+            shopModal.close();
             currentMatchState = { ...currentMatchState, phase: 'summary', remainingSec: 12 };
             offlineMatchSec = 12;
-            const earnedMatch = Math.max(0, gameState.money - offlineStartMoney);
+            const earnedMatch = offlineEarnedInMatch;
             audio.playMatchFanfare();
             matchSummaryModal.show({
               matchNumber: currentMatchState.matchNumber,
@@ -1446,17 +1639,35 @@ function bootstrap(): void {
           matchSummaryModal.updateCountdown(offlineMatchSec);
           if (offlineMatchSec <= 0) {
             matchSummaryModal.hide();
-            offlineMatchSec = 360;
+            shopModal.close();
+            hud.setEmoteMenuOpen(false);
+            tacticalManager.clearAll();
+            engine.setBloodMoonMode(false);
+            world.respawnAllCrops();
+            npcManager.resetAllAfterPlayerDeath();
+
+            // Match-only economy: wipe ALL money, backpack crops, tools & upgrades on new match!
+            gameState.resetForNewMatch();
+            player.setRole('thief');
+            player.syncEquippedWeaponMesh();
+            player.spawnAt(world.getSpawnPointForRole('thief'), true);
+
+            offlineMatchSec = MATCH_DURATION_SEC;
             offlineEventCooldown = 75;
-            offlineStartMoney = gameState.money;
+            offlineEarnedInMatch = 0;
             offlineCropsInMatch = 0;
             offlineDuriansInMatch = 0;
+            const nextMatchNum = currentMatchState.matchNumber + 1;
             currentMatchState = {
-              matchNumber: currentMatchState.matchNumber + 1,
+              matchNumber: nextMatchNum,
               phase: 'playing',
-              remainingSec: 360,
-              durationSec: 360,
+              remainingSec: MATCH_DURATION_SEC,
+              durationSec: MATCH_DURATION_SEC,
             };
+            hud.pushToast(
+              `🏁 VÁN ĐẤU #${nextMatchNum} (10 PHÚT) ĐÃ BẮT ĐẦU — Tiền & trang bị đã đặt lại về $0!`,
+              'info'
+            );
           }
         }
 
@@ -1557,7 +1768,9 @@ function bootstrap(): void {
         gameStarted &&
           !shopModal.isOpen() &&
           !authOverlay.isOpen() &&
-          !leaderboardModal.isOpen()
+          !leaderboardModal.isOpen() &&
+          !pauseMenuModal.isOpen() &&
+          !donateModal.isOpen()
       );
     }
   });

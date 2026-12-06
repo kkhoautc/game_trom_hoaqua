@@ -136,14 +136,6 @@ export const UPGRADE_CATALOG: UpgradeDefinition[] = [
   },
 ];
 
-interface SavedProgress {
-  money: number;
-  inventory: CropInventory;
-  upgrades: UpgradeState;
-  tools: ToolUnlocks;
-  equippedWeapon?: EquippedWeapon;
-}
-
 export interface GameStateEvents {
   onDamage?: (amount: number, remainingHp: number) => void;
   onDeath?: (summary: DeathDropSummary) => void;
@@ -189,17 +181,29 @@ export class GameState {
 
   constructor(events: GameStateEvents = {}) {
     this.events = events;
-    this.load();
+    // Money & gear only exist inside a single match (start fresh at $0)
     this.stamina = this.getMaxStamina();
   }
 
   public setOnlineCloudMode(enabled: boolean): void {
     this.isOnlineCloudMode = enabled;
     if (!enabled) {
-      this.load();
-      this.hp = this.maxHp;
-      this.stamina = this.getMaxStamina();
+      this.resetForNewMatch();
     }
+  }
+
+  /** Resets ALL money, backpack crops, tools, upgrades, HP & stamina for a new 10-min match */
+  public resetForNewMatch(): void {
+    this.money = 0;
+    this.hp = this.maxHp;
+    this.inventory = { corn: 0, sugarcane: 0, durian: 0 };
+    this.upgrades = { backpackLevel: 0, toolLevel: 0, bootsLevel: 0, armorLevel: 0 };
+    this.tools = { hasKnife: false, hasStick: false };
+    this.equippedWeapon = 'none';
+    this.isBeingChased = false;
+    this.safeHealDelay = 0;
+    this.stamina = this.getMaxStamina();
+    this.events.onWeaponChanged?.('none');
   }
 
   public setInventory(inv: CropInventory): void {
@@ -498,78 +502,19 @@ export class GameState {
     };
   }
 
-  // ---------- Persistence (localStorage) ----------
+  // ---------- Persistence (Match-Only: Money & gear never carry across matches) ----------
 
   public save(): void {
-    if (this.isOnlineCloudMode) return;
-    try {
-      const data: SavedProgress = {
-        money: this.money,
-        inventory: this.inventory,
-        upgrades: this.upgrades,
-        tools: this.tools,
-        equippedWeapon: this.equippedWeapon,
-      };
-      window.localStorage.setItem(SAVE_STORAGE_KEY, JSON.stringify(data));
-    } catch {
-      // Ignore storage errors gracefully
-    }
+    // Intentionally a no-op: money, backpack & upgrades only exist inside the current 10-min match.
+    void this.isOnlineCloudMode;
   }
 
   public load(): void {
+    // Clear any legacy persistent save so every match starts cleanly at $0
     try {
-      const raw = window.localStorage.getItem(SAVE_STORAGE_KEY);
-      if (!raw) return;
-      const parsed = JSON.parse(raw) as Partial<SavedProgress>;
-      if (typeof parsed.money === 'number' && Number.isFinite(parsed.money)) {
-        this.money = Math.max(0, Math.floor(parsed.money));
-      }
-      if (parsed.inventory) {
-        this.inventory.corn = Math.max(0, Math.floor(Number(parsed.inventory.corn) || 0));
-        this.inventory.sugarcane = Math.max(
-          0,
-          Math.floor(Number(parsed.inventory.sugarcane) || 0)
-        );
-        this.inventory.durian = Math.max(
-          0,
-          Math.floor(Number(parsed.inventory.durian) || 0)
-        );
-      }
-      if (parsed.upgrades) {
-        this.upgrades.backpackLevel = Math.max(
-          0,
-          Math.floor(Number(parsed.upgrades.backpackLevel) || 0)
-        );
-        this.upgrades.toolLevel = Math.max(
-          0,
-          Math.floor(Number(parsed.upgrades.toolLevel) || 0)
-        );
-        this.upgrades.bootsLevel = Math.max(
-          0,
-          Math.floor(Number(parsed.upgrades.bootsLevel) || 0)
-        );
-        this.upgrades.armorLevel = Math.max(
-          0,
-          Math.floor(Number(parsed.upgrades.armorLevel) || 0)
-        );
-      }
-      if (parsed.tools) {
-        this.tools.hasKnife = Boolean(parsed.tools.hasKnife);
-        this.tools.hasStick = Boolean(parsed.tools.hasStick);
-      }
-      if (parsed.equippedWeapon === 'knife' && this.tools.hasKnife) {
-        this.equippedWeapon = 'knife';
-      } else if (parsed.equippedWeapon === 'stick' && this.tools.hasStick) {
-        this.equippedWeapon = 'stick';
-      } else if (this.tools.hasStick) {
-        this.equippedWeapon = 'stick';
-      } else if (this.tools.hasKnife) {
-        this.equippedWeapon = 'knife';
-      } else {
-        this.equippedWeapon = 'none';
-      }
+      window.localStorage.removeItem(SAVE_STORAGE_KEY);
     } catch {
-      // Ignore corrupted localStorage cleanly
+      // Ignore storage errors gracefully
     }
   }
 

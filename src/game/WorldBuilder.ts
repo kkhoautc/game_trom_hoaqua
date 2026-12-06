@@ -1287,6 +1287,15 @@ export class WorldBuilder {
     }
   }
 
+  /** Immediately restores all harvested crops for a brand-new 10-minute match */
+  public respawnAllCrops(): void {
+    for (const node of this.crops) {
+      if (!node.harvestable || node.respawnTimer > 0) {
+        this.setCropHarvested(node.id, false);
+      }
+    }
+  }
+
   public isInteriorFenceAhead(
     x: number,
     z: number,

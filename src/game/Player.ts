@@ -51,6 +51,7 @@ export interface PlayerCallbacks {
     dir: { x: number; y: number; z: number },
     speed: number
   ) => void;
+  onPointerLockChange?: (locked: boolean, byBrowserEscape: boolean) => void;
 }
 
 export class Player {
@@ -180,7 +181,9 @@ export class Player {
   private virtualSprint = false;
   private virtualHarvestHeld = false;
   private inputEnabled = true;
+  private cameraMousePaused = false;
   private pointerLocked = false;
+  private intentionalPointerUnlock = false;
   private isDraggingMouse = false;
   private lastPointerX = 0;
   private lastPointerY = 0;
@@ -580,6 +583,51 @@ export class Player {
     }
   }
 
+  public setCameraMousePaused(paused: boolean): void {
+    this.cameraMousePaused = paused;
+    if (paused) {
+      this.isDraggingMouse = false;
+      this.isLeftMouseDownOnCanvas = false;
+    }
+  }
+
+  public isPointerLocked(): boolean {
+    return this.pointerLocked || document.pointerLockElement === this.domElement;
+  }
+
+  public requestPointerLock(): void {
+    try {
+      const result = this.domElement.requestPointerLock?.() as unknown as Promise<void> | undefined;
+      if (result && typeof result.catch === 'function') {
+        result.catch(() => {
+          // Silently ignore sandbox/cooldown rejections
+        });
+      }
+    } catch {
+      // Silently ignore unsupported environments
+    }
+  }
+
+  public exitPointerLock(): void {
+    try {
+      if (document.pointerLockElement) {
+        this.intentionalPointerUnlock = true;
+        document.exitPointerLock?.();
+      }
+    } catch {
+      this.intentionalPointerUnlock = false;
+    }
+  }
+
+  public togglePointerLock(): boolean {
+    if (this.isPointerLocked()) {
+      this.exitPointerLock();
+      return false;
+    }
+    this.requestPointerLock();
+    return true;
+  }
+
   public toggleFlashlight(): boolean {
     this.isFlashlightOn = !this.isFlashlightOn;
     this.flashlight.visible = this.isFlashlightOn;
@@ -745,6 +793,13 @@ export class Player {
     const wasDown = this.keys.has(e.code);
     this.keys.add(e.code);
 
+    if (e.code === 'ControlLeft' || e.code === 'ControlRight') {
+      if (!wasDown && !e.altKey && !e.metaKey) {
+        this.togglePointerLock();
+      }
+      return;
+    }
+
     if (e.code === 'Space') {
       e.preventDefault();
       if (!wasDown) {
@@ -832,30 +887,18 @@ export class Player {
   };
 
   private readonly onMouseDown = (e: MouseEvent): void => {
-    if (!this.inputEnabled) return;
+    if (!this.inputEnabled || this.cameraMousePaused) return;
     if (e.button === 0) {
       if (this.pointerLocked) {
         // In pointer-lock mode, left-click swings weapon (Thief) or fires gun (Guard) immediately
         this.triggerPrimaryAction();
         return;
       }
-      // Track clean tap vs camera drag when not pointer-locked
+      // Track clean tap vs camera drag when mouse is unlocked (Ctrl toggles Pointer Lock!)
       this.isLeftMouseDownOnCanvas = true;
       this.mouseDownX = e.clientX;
       this.mouseDownY = e.clientY;
       this.mouseDownTime = performance.now();
-
-      // Request Pointer Lock safely (catch both sync throws and async Promise rejections in sandboxes/iframes)
-      try {
-        const result = this.domElement.requestPointerLock?.() as unknown as Promise<void> | undefined;
-        if (result && typeof result.catch === 'function') {
-          result.catch(() => {
-            // Silently fall back to drag-to-orbit camera
-          });
-        }
-      } catch {
-        // Silently fall back to drag-to-orbit camera
-      }
     }
     if (e.button === 0 || e.button === 2) {
       this.isDraggingMouse = true;
@@ -869,7 +912,7 @@ export class Player {
       const dragDist = Math.hypot(e.clientX - this.mouseDownX, e.clientY - this.mouseDownY);
       const elapsedMs = performance.now() - this.mouseDownTime;
       this.isLeftMouseDownOnCanvas = false;
-      if (dragDist < 6 && elapsedMs < 240 && this.inputEnabled) {
+      if (dragDist < 6 && elapsedMs < 240 && this.inputEnabled && !this.cameraMousePaused) {
         this.triggerPrimaryAction();
       }
     }
@@ -877,14 +920,24 @@ export class Player {
   };
 
   private readonly onPointerLockChange = (): void => {
-    this.pointerLocked = document.pointerLockElement === this.domElement;
+    const nextLocked = document.pointerLockElement === this.domElement;
+    const changed = this.pointerLocked !== nextLocked;
+    this.pointerLocked = nextLocked;
+    let byBrowserEscape = false;
     if (!this.pointerLocked) {
       this.isDraggingMouse = false;
+      byBrowserEscape = changed && !this.intentionalPointerUnlock;
+      this.intentionalPointerUnlock = false;
+    } else {
+      this.intentionalPointerUnlock = false;
+    }
+    if (changed) {
+      this.callbacks.onPointerLockChange?.(nextLocked, byBrowserEscape);
     }
   };
 
   private readonly onMouseMove = (e: MouseEvent): void => {
-    if (!this.inputEnabled) return;
+    if (!this.inputEnabled || this.cameraMousePaused) return;
     if (this.pointerLocked) {
       const sensitivity = 0.0024;
       this.targetYaw -= e.movementX * sensitivity;

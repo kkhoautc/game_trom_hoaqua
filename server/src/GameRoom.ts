@@ -25,6 +25,7 @@ import {
   applyGuardShopPurchase,
   applyThiefBuyTool,
   applyThiefBuyUpgrade,
+  createFreshMatchProfiles,
   CROP_SELL_PRICES,
   ensureBothProfiles,
   getGuardDogStats,
@@ -210,10 +211,10 @@ const GUARD_KILL_BASE_REWARD = 80;
 const GUARD_MELEE_STUN_SEC = 3.5;
 const TICK_MS = 50; // 20Hz authoritative physics/AI tick
 const BOT_BROADCAST_SEC = 0.08; // 12.5Hz bot + tactical sync packet
-const MATCH_DURATION_SEC = 360; // 6-minute match!
+const MATCH_DURATION_SEC = 600; // 10-minute match!
 const MATCH_SUMMARY_SEC = 12; // 12s MVP celebration before next match
 const FIRST_EVENT_DELAY_SEC = 75; // First map event at 1m15s
-const NEXT_EVENT_INTERVAL_SEC = 125; // Dynamic event every ~2 min
+const NEXT_EVENT_INTERVAL_SEC = 135; // Dynamic event every ~2m15s (3-4 events per 10-min match)
 const GOLDEN_DURIAN_BASE_VALUE = 150;
 const GOLDEN_DURIAN_DURATION_SEC = 55;
 const BLOOD_MOON_DURATION_SEC = 60;
@@ -378,6 +379,34 @@ export class GameRoom {
       mapSeed: this.mapSeed,
       roster: this.getRoster(),
     };
+  }
+
+  /** Resets an empty room cleanly to 10:00 (Match #1) before a new 10s matchmaking group enters */
+  public resetForFreshMatch(): void {
+    this.matchNumber = 1;
+    this.matchPhase = 'playing';
+    this.matchRemainingSec = MATCH_DURATION_SEC;
+    this.matchTickAccum = 0;
+    this.nextEventInSec = FIRST_EVENT_DELAY_SEC;
+    this.nextEventToggle = 'golden_durian';
+    this.mapEvent = {
+      kind: 'none',
+      remainingSec: 0,
+      rewardMultiplier: 1,
+      wolfSpeedMultiplier: 1,
+      goldenDurian: null,
+    };
+    this.baits.length = 0;
+    this.smokes.length = 0;
+    this.clones.length = 0;
+    this.traps.length = 0;
+    this.whistleMarks.length = 0;
+    this.bullets.length = 0;
+    for (const entry of this.harvestedCrops.values()) {
+      clearTimeout(entry.timer);
+    }
+    this.harvestedCrops.clear();
+    this.lastActiveAt = Date.now();
   }
 
   public kickDuplicateUser(userId: number, exceptSocketId: string): void {
@@ -849,19 +878,51 @@ export class GameRoom {
   }
 
   private startNextMatch(): void {
+    const now = Date.now();
     this.matchNumber += 1;
     this.matchPhase = 'playing';
     this.matchRemainingSec = MATCH_DURATION_SEC;
     this.matchTickAccum = 0;
     this.nextEventInSec = FIRST_EVENT_DELAY_SEC;
 
+    // Clear all tactical entities, bullets & regrowing crop timers for a 100% fresh 10-minute match
     this.baits.length = 0;
     this.smokes.length = 0;
     this.clones.length = 0;
     this.traps.length = 0;
     this.whistleMarks.length = 0;
+    this.bullets.length = 0;
 
+    for (const entry of this.harvestedCrops.values()) {
+      clearTimeout(entry.timer);
+    }
+    this.harvestedCrops.clear();
+
+    // Reset ALL players' money, backpack, tools, upgrades & dogs (money & items are match-only!)
     for (const p of this.players.values()) {
+      const fresh = createFreshMatchProfiles({
+        thief: p.thiefProfile,
+        guard: p.guardProfile,
+      });
+      p.thiefProfile = fresh.thief;
+      p.guardProfile = fresh.guard;
+      p.thiefInventory = { corn: 0, sugarcane: 0, durian: 0 };
+      p.dogState = null;
+
+      p.state.hp = p.state.maxHp;
+      p.state.equippedWeapon = 'none';
+      p.state.isStunned = false;
+      p.state.isHarvesting = false;
+      p.state.flashlightRange = 36;
+      p.state.flashlightHalfAngle = (22 * Math.PI) / 180;
+
+      p.stunnedUntil = 0;
+      p.rootedUntil = 0;
+      p.dogStunnedUntil = 0;
+      p.patrolMoveSeconds = 0;
+      p.respawnShieldUntil = now + 2500;
+      p.gadgetCooldowns = { bait: 0, smoke: 0, clone: 0, trap: 0, whistle: 0 };
+
       p.matchEarned = 0;
       p.matchCropsStolen = 0;
       p.matchDuriansStolen = 0;
@@ -871,11 +932,23 @@ export class GameRoom {
 
     this.io.to(this.socketRoomName).emit('match:state', this.getMatchState());
     this.io.to(this.socketRoomName).emit('event:state', this.getMapEventState());
-    this.io.to(this.socketRoomName).emit('room:tactical', this.getTacticalSnapshot());
-    this.io.to(this.socketRoomName).emit('match:started', {
-      matchNumber: this.matchNumber,
-      durationSec: MATCH_DURATION_SEC,
-    });
+    this.io.to(this.socketRoomName).emit('room:tactical', this.getTacticalSnapshot(now));
+    this.broadcastRoomPlayers(now);
+
+    for (const p of this.players.values()) {
+      p.socket.emit('match:started', {
+        matchNumber: this.matchNumber,
+        durationSec: MATCH_DURATION_SEC,
+        resetProfiles: {
+          thief: p.thiefProfile,
+          guard: p.guardProfile,
+        },
+      });
+    }
+
+    console.log(
+      `[GameRoom:${this.roomCode}] 🏁 Match #${this.matchNumber} (10m) started — reset all players' money & gear to $0`
+    );
   }
 
   private stepTacticalWorld(dt: number, now: number): void {
@@ -1428,14 +1501,14 @@ export class GameRoom {
     }
 
     const isGuest = Boolean(auth.isGuest && auth.guestId);
-    let profiles;
+    let baseProfiles;
     if (isGuest) {
       const guestRec = guestStore.getOrRestoreGuest(
         auth.guestId!,
         auth.userId,
         auth.username
       );
-      profiles = guestRec.profiles;
+      baseProfiles = guestRec.profiles;
     } else {
       if (!isDatabaseReady()) {
         socket.emit('join_error', {
@@ -1444,30 +1517,20 @@ export class GameRoom {
         });
         return false;
       }
-      profiles = await ensureBothProfiles(auth.userId);
+      baseProfiles = await ensureBothProfiles(auth.userId);
     }
+
+    // Money & gear ONLY exist inside the match — always start at $0 & Lv.0 upgrades!
+    const profiles = createFreshMatchProfiles(baseProfiles);
 
     this.kickDuplicateUser(auth.userId, socket.id);
 
-    const flashLvl = profiles.guard.upgrades.flashlightLevel;
-    const initialRange = role === 'guard' ? 36 + flashLvl * 8 : 36;
-    const initialHalfDeg = role === 'guard' ? 22 + flashLvl * 2 : 22;
+    const initialRange = 36;
+    const initialHalfDeg = 22;
     const now = Date.now();
     this.lastActiveAt = now;
 
-    const initialDog: SerializedPlayerDog | null =
-      role === 'guard' && profiles.guard.upgrades.hasDog
-        ? {
-            x: 1.4,
-            y: 0,
-            z: -0.5,
-            yaw: 0,
-            state: 'FOLLOW',
-            isJumping: false,
-            level: profiles.guard.upgrades.dogLevel,
-            stunRemaining: 0,
-          }
-        : null;
+    const initialDog: SerializedPlayerDog | null = null;
 
     const characterModel = sanitizeCharacterModel(characterModelRaw, role);
 
@@ -1643,6 +1706,7 @@ export class GameRoom {
         p.patrolMoveSeconds -= GUARD_PATROL_SALARY_INTERVAL_SEC;
         p.guardProfile.money += GUARD_PATROL_SALARY_AMOUNT;
         p.guardProfile.stats.totalEarned += GUARD_PATROL_SALARY_AMOUNT;
+        p.matchEarned += GUARD_PATROL_SALARY_AMOUNT;
         p.socket.emit('guard:salary', {
           amount: GUARD_PATROL_SALARY_AMOUNT,
           money: p.guardProfile.money,
@@ -2089,13 +2153,6 @@ export class GameRoom {
     } else {
       return;
     }
-    void savePlayerProfile(
-      p.userId,
-      'thief',
-      p.thiefProfile.money,
-      p.thiefProfile.upgrades,
-      p.thiefProfile.stats
-    ).catch(() => {});
   }
 
   public async handleGuardBuy(

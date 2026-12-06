@@ -250,9 +250,9 @@ export class ShopModal {
           <div>
             <div class="flex items-center gap-2.5">
               <h2 class="text-lg font-extrabold tracking-wide text-sky-200">TRẠM TRANG BỊ PHE BẢO VỆ</h2>
-              <span class="px-2 py-0.5 rounded-full text-[10px] font-bold uppercase bg-sky-500/20 text-sky-300 border border-sky-400/40">☁️ Neon DB Sync</span>
+              <span class="px-2 py-0.5 rounded-full text-[10px] font-bold uppercase bg-sky-500/20 text-sky-300 border border-sky-400/40">⏱️ Dùng trong trận (10 phút)</span>
             </div>
-            <p class="text-xs text-white/60 mt-0.5">Nâng cấp Đèn Pin xuyên màn đêm, mua & huấn luyện Chó đánh hơi xuyên bụi cây, Giày & Súng tuần tra</p>
+            <p class="text-xs text-white/60 mt-0.5">Tiền & trang bị chỉ có hiệu lực trong trận hiện tại — Ván mới đặt lại từ $0!</p>
           </div>
 
           <div class="flex items-center gap-3">
@@ -707,10 +707,10 @@ export class ShopModal {
             <div class="flex items-center gap-2.5">
               <h2 class="text-lg font-extrabold tracking-wide text-amber-200">NGƯỜI THU MUA NÔNG SẢN</h2>
               <span class="px-2 py-0.5 rounded-full text-[10px] font-bold uppercase bg-emerald-500/20 text-emerald-300 border border-emerald-400/40">
-                ${this.isOnlineMode ? '☁️ Lưu Neon DB' : 'Khu An Toàn'}
+                ⏱️ Dùng trong trận (10 phút)
               </span>
             </div>
-            <p class="text-xs text-white/60 mt-0.5">Bán Ngô → Mua Dao chặt Mía ($60) → Mua Gậy khều Sầu Riêng ($180)</p>
+            <p class="text-xs text-white/60 mt-0.5">Bán Ngô → Mua Dao ($60) → Mua Gậy ($180) • Tiền & đồ sẽ đặt lại về $0 khi sang ván mới!</p>
           </div>
 
           <div class="flex items-center gap-3">
@@ -778,7 +778,7 @@ export class ShopModal {
               <div>
                 <div class="flex items-center justify-between mb-2">
                   <h3 class="text-xs font-bold uppercase tracking-wider text-sky-300">2. Nâng Cấp Chỉ Số</h3>
-                  <span class="text-[11px] text-white/55">${this.isOnlineMode ? '☁️ Lưu thẳng lên Neon PostgreSQL' : 'Tự động lưu localStorage'}</span>
+                  <span class="text-[11px] text-amber-200/80">⏱️ Chỉ giữ trong trận (reset ván mới)</span>
                 </div>
                 <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                   ${upgradesHtml}
@@ -838,7 +838,7 @@ export class ShopModal {
           if (res.ok && res.earned && res.totalSold) {
             this.audio.playCashRegister();
             this.setFeedback(
-              `☁️ Đã bán ${res.totalSold} nông sản (+$${res.earned}) & lưu vào Neon DB!`,
+              `Đã bán ${res.totalSold} nông sản (+$${res.earned}) trong trận!`,
               'success'
             );
             this.callbacks.onNotice?.(`Bán nông sản: +$${res.earned}`, 'crop');
@@ -882,7 +882,7 @@ export class ShopModal {
             if (res.ok && res.earned && res.totalSold) {
               this.audio.playCashRegister();
               this.setFeedback(
-                `☁️ Đã bán ${res.totalSold} ${cfg.label} (+$${res.earned}) & lưu Neon DB!`,
+                `Đã bán ${res.totalSold} ${cfg.label} (+$${res.earned})!`,
                 'success'
               );
               this.callbacks.onNotice?.(`+$${res.earned} (${cfg.label})`, 'crop');
@@ -926,7 +926,7 @@ export class ShopModal {
             if (res.ok && def) {
               this.audio.playUpgradeSuccess();
               this.setFeedback(
-                `☁️ Đã mua ${def.title} & lưu Neon DB! Phím [${key === 'knife' ? '1' : '2'}] sẵn sàng trộm & đánh choáng!`,
+                `Đã mua ${def.title}! Phím [${key === 'knife' ? '1' : '2'}] sẵn sàng trộm & đánh choáng (hết trận sẽ đặt lại)!`,
                 'success'
               );
               this.callbacks.onNotice?.(`Mở khóa ${def.title}!`, 'crop');
@@ -971,7 +971,7 @@ export class ShopModal {
             if (res.ok && def && res.newLevel !== undefined) {
               this.audio.playUpgradeSuccess();
               this.setFeedback(
-                `☁️ Đã nâng ${def.title} lên Cấp ${res.newLevel} (${def.formatStat(res.newLevel)}) & lưu Neon DB!`,
+                `Đã nâng ${def.title} lên Cấp ${res.newLevel} (${def.formatStat(res.newLevel)}) cho trận này!`,
                 'success'
               );
               this.callbacks.onNotice?.(`Đã nâng ${def.title} Lv.${res.newLevel}!`, 'crop');

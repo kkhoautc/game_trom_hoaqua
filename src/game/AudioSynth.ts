@@ -1,4 +1,5 @@
 const MUTE_STORAGE_KEY = 'dao_chich_nong_san_muted_v1';
+const VOLUME_STORAGE_KEY = 'dao_chich_nong_san_volume_v1';
 
 export class AudioSynth {
   private ctx: AudioContext | null = null;
@@ -6,13 +7,19 @@ export class AudioSynth {
   private noiseBuffer: AudioBuffer | null = null;
 
   private muted = false;
+  private volumePercent = 80; // 0..100 (80% -> 0.72 effective gain)
   private lastBarkTime = 0;
 
   constructor() {
     try {
       this.muted = window.localStorage.getItem(MUTE_STORAGE_KEY) === '1';
+      const savedVol = Number(window.localStorage.getItem(VOLUME_STORAGE_KEY));
+      if (Number.isFinite(savedVol) && savedVol >= 0 && savedVol <= 100) {
+        this.volumePercent = Math.round(savedVol);
+      }
     } catch {
       this.muted = false;
+      this.volumePercent = 80;
     }
 
     // Automatically unlock AudioContext on the first user gesture
@@ -36,13 +43,53 @@ export class AudioSynth {
     return this.muted;
   }
 
+  public getVolume(): number {
+    return this.volumePercent;
+  }
+
+  private getEffectiveGain(): number {
+    return (this.volumePercent / 100) * 0.9;
+  }
+
+  public setVolume(percent: number): void {
+    const clamped = Math.max(0, Math.min(100, Math.round(percent)));
+    this.volumePercent = clamped;
+    if (clamped === 0) {
+      this.muted = true;
+    } else if (this.muted) {
+      this.muted = false;
+    }
+    this.unlock();
+    if (this.masterGain && this.ctx) {
+      this.masterGain.gain.setTargetAtTime(
+        this.muted ? 0 : this.getEffectiveGain(),
+        this.ctx.currentTime,
+        0.02
+      );
+    }
+    try {
+      window.localStorage.setItem(VOLUME_STORAGE_KEY, String(clamped));
+      window.localStorage.setItem(MUTE_STORAGE_KEY, this.muted ? '1' : '0');
+    } catch {
+      // Ignore storage errors
+    }
+  }
+
   public setMuted(muted: boolean): void {
     this.muted = muted;
+    if (!muted && this.volumePercent === 0) {
+      this.volumePercent = 60;
+    }
     if (this.masterGain && this.ctx) {
-      this.masterGain.gain.setTargetAtTime(muted ? 0 : 0.72, this.ctx.currentTime, 0.02);
+      this.masterGain.gain.setTargetAtTime(
+        muted ? 0 : this.getEffectiveGain(),
+        this.ctx.currentTime,
+        0.02
+      );
     }
     try {
       window.localStorage.setItem(MUTE_STORAGE_KEY, muted ? '1' : '0');
+      window.localStorage.setItem(VOLUME_STORAGE_KEY, String(this.volumePercent));
     } catch {
       // Ignore storage errors
     }
@@ -65,7 +112,7 @@ export class AudioSynth {
     try {
       const ctx = new AudioCtx();
       const master = ctx.createGain();
-      master.gain.value = this.muted ? 0 : 0.72;
+      master.gain.value = this.muted ? 0 : this.getEffectiveGain();
 
       // Soft limiter so overlapping barks + gunshots never clip
       const comp = ctx.createDynamicsCompressor();

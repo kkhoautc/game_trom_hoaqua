@@ -22,6 +22,7 @@ import type {
 import type { GuardProfile, PlayerRole } from '../network/ApiClient';
 import { CROP_CONFIGS } from '../game/GameState';
 import { NPCManager } from '../game/NPCManager';
+import { EmoteWheel } from './EmoteWheel';
 
 export function formatDetectionReason(reason: DetectionReason): string {
   switch (reason) {
@@ -54,8 +55,10 @@ export interface HUDCallbacks {
   onToggleTouchControls?: () => boolean;
   onUseGadget?: (gadget: TacticalGadgetKey) => void;
   onSendEmote?: (emoteId: EmotePresetId) => void;
+  onEmoteWheelOpenChange?: (isOpen: boolean) => void;
   onClaimGoldenDurian?: () => void;
   onOpenLeaderboard?: () => void;
+  onOpenPauseMenu?: () => void;
 }
 
 export interface PhaseBHudContext {
@@ -73,6 +76,8 @@ export class HUD {
   private readonly callbacks: HUDCallbacks;
 
   private readonly startOverlayEl: HTMLElement;
+  private readonly gameplayLayerEl: HTMLElement;
+  private readonly pauseMenuBtnEl: HTMLButtonElement;
   private readonly damageFlashEl: HTMLElement;
   private readonly bushVignetteEl: HTMLElement;
   private readonly bushBannerEl: HTMLElement;
@@ -119,10 +124,9 @@ export class HUD {
   private readonly goldenClaimBoxEl: HTMLElement;
   private readonly goldenClaimBtnEl: HTMLButtonElement;
   private readonly gadgetBarEl: HTMLElement;
-  private readonly emoteMenuEl: HTMLElement;
+  private readonly emoteWheel: EmoteWheel;
   private readonly emoteToggleBtnEl: HTMLButtonElement;
   private readonly leaderboardBtnEl: HTMLButtonElement;
-  private emoteMenuOpen = false;
   private readonly barkBadgeEl: HTMLElement;
   private readonly barkReasonTextEl: HTMLElement;
   private readonly shopBlockedBannerEl: HTMLElement;
@@ -205,6 +209,12 @@ export class HUD {
     this.root.innerHTML = this.buildTemplate();
 
     this.startOverlayEl = document.getElementById('start-screen-overlay')!;
+    this.gameplayLayerEl = document.getElementById('hud-gameplay-layer')!;
+    this.pauseMenuBtnEl = document.getElementById('hud-pause-menu-btn') as HTMLButtonElement;
+    this.pauseMenuBtnEl.addEventListener('click', (e) => {
+      e.stopPropagation();
+      this.callbacks.onOpenPauseMenu?.();
+    });
     const startBtn = document.getElementById('btn-start-game') as HTMLButtonElement;
     startBtn.addEventListener('click', (e) => {
       e.stopPropagation();
@@ -274,10 +284,18 @@ export class HUD {
     this.goldenClaimBoxEl = document.getElementById('hud-golden-claim-box')!;
     this.goldenClaimBtnEl = document.getElementById('hud-golden-claim-btn') as HTMLButtonElement;
     this.gadgetBarEl = document.getElementById('hud-gadget-bar')!;
-    this.emoteMenuEl = document.getElementById('hud-emote-menu')!;
     this.emoteToggleBtnEl = document.getElementById('hud-emote-toggle-btn') as HTMLButtonElement;
     this.leaderboardBtnEl = document.getElementById('hud-leaderboard-btn') as HTMLButtonElement;
     this.barkBadgeEl = document.getElementById('hud-bark-badge')!;
+
+    this.emoteWheel = new EmoteWheel(this.root, {
+      onSelectEmote: (emoteId) => {
+        this.callbacks.onSendEmote?.(emoteId);
+      },
+      onOpenChange: (isOpen) => {
+        this.callbacks.onEmoteWheelOpenChange?.(isOpen);
+      },
+    });
 
     this.goldenClaimBtnEl.addEventListener('click', (e) => {
       e.stopPropagation();
@@ -296,16 +314,6 @@ export class HUD {
         e.stopPropagation();
         const key = btn.dataset.gadget as TacticalGadgetKey;
         if (key) this.callbacks.onUseGadget?.(key);
-      });
-    });
-    this.emoteMenuEl.querySelectorAll<HTMLButtonElement>('[data-emote]').forEach((btn) => {
-      btn.addEventListener('click', (e) => {
-        e.stopPropagation();
-        const emoteId = btn.dataset.emote as EmotePresetId;
-        if (emoteId) {
-          this.callbacks.onSendEmote?.(emoteId);
-          this.setEmoteMenuOpen(false);
-        }
       });
     });
     this.barkReasonTextEl = document.getElementById('hud-bark-reason-text')!;
@@ -411,18 +419,35 @@ export class HUD {
     this.startOverlayEl.classList.add('hidden');
   }
 
+  public setGameplayVisible(visible: boolean): void {
+    this.gameplayLayerEl.classList.toggle('hidden', !visible);
+    if (!visible) {
+      this.emoteWheel.close();
+    }
+  }
+
   public resetMinimapCache(): void {
     this.staticMinimapCanvas = null;
   }
 
   public setEmoteMenuOpen(open: boolean): void {
-    this.emoteMenuOpen = open;
-    this.emoteMenuEl.classList.toggle('hidden', !open);
+    if (open) {
+      this.emoteWheel.open(false);
+    } else {
+      this.emoteWheel.close();
+    }
+  }
+
+  public isEmoteMenuOpen(): boolean {
+    return this.emoteWheel.isOpen();
+  }
+
+  public handleKeyTDown(): void {
+    this.emoteWheel.handleKeyTDown();
   }
 
   public toggleEmoteMenu(): boolean {
-    this.setEmoteMenuOpen(!this.emoteMenuOpen);
-    return this.emoteMenuOpen;
+    return this.emoteWheel.toggle();
   }
 
   public setTouchToggleVisual(active: boolean): void {
@@ -486,21 +511,25 @@ export class HUD {
           <span><kbd class="px-1.5 py-0.5 rounded bg-white/15 text-sky-200 font-semibold">WASD</kbd> Tuần tra</span>
           <span><kbd class="px-1.5 py-0.5 rounded bg-white/15 text-sky-200 font-semibold">Shift</kbd> Chạy</span>
           <span><kbd class="px-1.5 py-0.5 rounded bg-white/15 text-sky-300 font-semibold">Space</kbd> Nhảy rào</span>
-          <span><kbd class="px-1.5 py-0.5 rounded bg-white/15 text-cyan-200 font-semibold">F</kbd> Đèn pin xanh</span>
-          <span><kbd class="px-1.5 py-0.5 rounded bg-white/15 text-rose-300 font-semibold">Click / Q</kbd> Bắn súng</span>
-          <span><kbd class="px-1.5 py-0.5 rounded bg-white/15 text-amber-200 font-semibold">B</kbd> Cửa hàng Bảo Vệ</span>
-          <span id="hud-mouse-hint"><kbd class="px-1.5 py-0.5 rounded bg-white/15 text-amber-200 font-semibold">Click / Kéo</kbd> Xoay</span>
+          <span><kbd class="px-1.5 py-0.5 rounded bg-white/15 text-cyan-200 font-semibold">F</kbd> Đèn pin</span>
+          <span><kbd class="px-1.5 py-0.5 rounded bg-white/15 text-rose-300 font-semibold">Click / Q</kbd> Bắn</span>
+          <span><kbd class="px-1.5 py-0.5 rounded bg-white/15 text-amber-200 font-semibold">B</kbd> Cửa hàng</span>
+          <span><kbd class="px-1.5 py-0.5 rounded bg-white/15 text-amber-300 font-semibold">T</kbd> Emoji</span>
+          <span id="hud-mouse-hint"><kbd class="px-1.5 py-0.5 rounded bg-white/15 text-amber-200 font-semibold">Ctrl</kbd> Ghim chuột</span>
+          <span><kbd class="px-1.5 py-0.5 rounded bg-white/15 text-rose-200 font-semibold">ESC</kbd> Menu</span>
         `
       : `
           <span><kbd class="px-1.5 py-0.5 rounded bg-white/15 text-amber-200 font-semibold">WASD</kbd> Đi</span>
           <span><kbd class="px-1.5 py-0.5 rounded bg-white/15 text-amber-200 font-semibold">Shift</kbd> Chạy</span>
-          <span><kbd class="px-1.5 py-0.5 rounded bg-white/15 text-sky-300 font-semibold">Space</kbd> Nhảy rào</span>
-          <span><kbd class="px-1.5 py-0.5 rounded bg-white/15 text-yellow-200 font-semibold">F</kbd> Đèn pin</span>
-          <span><kbd class="px-1.5 py-0.5 rounded bg-white/15 text-emerald-300 font-semibold">E</kbd> Hái / Shop</span>
-          <span><kbd class="px-1.5 py-0.5 rounded bg-white/15 text-amber-300 font-semibold">1/2</kbd> Đổi đồ</span>
-          <span><kbd class="px-1.5 py-0.5 rounded bg-white/15 text-rose-300 font-semibold">Q</kbd> Đánh choáng</span>
-          <span><kbd class="px-1.5 py-0.5 rounded bg-white/15 text-purple-200 font-semibold">B</kbd> Cửa hàng</span>
-          <span id="hud-mouse-hint"><kbd class="px-1.5 py-0.5 rounded bg-white/15 text-amber-200 font-semibold">Click / Kéo</kbd> Xoay</span>
+          <span><kbd class="px-1.5 py-0.5 rounded bg-white/15 text-sky-300 font-semibold">Space</kbd> Nhảy</span>
+          <span><kbd class="px-1.5 py-0.5 rounded bg-white/15 text-yellow-200 font-semibold">F</kbd> Đèn</span>
+          <span><kbd class="px-1.5 py-0.5 rounded bg-white/15 text-emerald-300 font-semibold">E</kbd> Hái/Shop</span>
+          <span><kbd class="px-1.5 py-0.5 rounded bg-white/15 text-amber-300 font-semibold">1/2</kbd> Vũ khí</span>
+          <span><kbd class="px-1.5 py-0.5 rounded bg-white/15 text-rose-300 font-semibold">Q</kbd> Đánh</span>
+          <span><kbd class="px-1.5 py-0.5 rounded bg-white/15 text-purple-200 font-semibold">B</kbd> Shop</span>
+          <span><kbd class="px-1.5 py-0.5 rounded bg-white/15 text-amber-300 font-semibold">T</kbd> Emoji</span>
+          <span id="hud-mouse-hint"><kbd class="px-1.5 py-0.5 rounded bg-white/15 text-amber-200 font-semibold">Ctrl</kbd> Ghim chuột</span>
+          <span><kbd class="px-1.5 py-0.5 rounded bg-white/15 text-rose-200 font-semibold">ESC</kbd> Menu</span>
         `;
     this.lastPointerLocked = null;
 
@@ -553,7 +582,7 @@ export class HUD {
             </div>
             <div class="flex items-start gap-2">
               <span>🦘</span>
-              <span><strong>Điều khiển:</strong> <kbd class="px-1 rounded bg-white/15 text-amber-200">WASD</kbd> đi · <kbd class="px-1 rounded bg-white/15 text-amber-200">Shift</kbd> chạy · <kbd class="px-1 rounded bg-white/15 text-sky-300">Space</kbd> nhảy rào · <kbd class="px-1 rounded bg-white/15 text-yellow-200">F</kbd> đèn pin 36m · <kbd class="px-1 rounded bg-white/15 text-emerald-300">E</kbd> hái/shop.</span>
+              <span><strong>Điều khiển:</strong> <kbd class="px-1 rounded bg-white/15 text-amber-200">WASD</kbd> đi · <kbd class="px-1 rounded bg-white/15 text-amber-200">Shift</kbd> chạy · <kbd class="px-1 rounded bg-white/15 text-sky-300">Space</kbd> nhảy rào · <kbd class="px-1 rounded bg-white/15 text-yellow-200">F</kbd> đèn pin · <kbd class="px-1 rounded bg-white/15 text-emerald-300">E</kbd> hái/shop · <kbd class="px-1 rounded bg-white/15 text-amber-300">T</kbd> vòng Emoji · <kbd class="px-1 rounded bg-white/15 text-sky-200">Ctrl</kbd> ghim/thoát chuột.</span>
             </div>
           </div>
 
@@ -566,6 +595,9 @@ export class HUD {
           </button>
         </div>
       </div>
+
+      <!-- In-Game Gameplay HUD Layer (hidden while in Lobby / Matchmaking Queue!) -->
+      <div id="hud-gameplay-layer" class="hidden">
 
       <!-- Full-screen Red Damage Flash Overlay -->
       <div
@@ -697,7 +729,7 @@ export class HUD {
           id="hud-roster-pill"
           class="bg-[#12101f]/88 border border-white/15 rounded-full px-3 py-1 shadow-xl flex items-center gap-2 text-[10px] sm:text-[11px] font-bold tracking-wide whitespace-nowrap"
         >
-          <span id="hud-match-timer" class="font-mono text-emerald-300 font-black">⏱️ 06:00</span>
+          <span id="hud-match-timer" class="font-mono text-emerald-300 font-black">⏱️ 10:00</span>
           <span class="text-white/25">|</span>
           <span id="hud-roster-guard" class="text-sky-300">👮 Bảo vệ: 10 (0 Người / 10 Bot)</span>
           <span class="text-white/25 hidden sm:inline">|</span>
@@ -850,6 +882,14 @@ export class HUD {
             </button>
             <button
               type="button"
+              id="hud-pause-menu-btn"
+              class="pointer-events-auto w-full flex items-center justify-center gap-1 py-0.5 sm:py-1 px-2 rounded-lg bg-rose-500/18 hover:bg-rose-500/32 border border-rose-400/40 text-[10px] sm:text-[11px] font-sans font-bold text-rose-100 cursor-pointer transition"
+              title="Mở Menu trong trận (Phím ESC): Chỉnh âm thanh / Thoát trận"
+            >
+              ⚙️ Menu [ESC]
+            </button>
+            <button
+              type="button"
               id="hud-switch-role-btn"
               class="hidden pointer-events-auto w-full flex items-center justify-center gap-1 py-0.5 sm:py-1 px-2 rounded-lg bg-sky-500/20 hover:bg-sky-500/35 border border-sky-400/40 text-[10px] sm:text-[11px] font-sans font-bold text-sky-200 cursor-pointer transition"
               title="Quay lại màn hình chọn Phe & Phòng Online"
@@ -897,20 +937,7 @@ export class HUD {
           </button>
         </div>
 
-        <!-- Quick-Chat Funny Emotes Popup Menu ([T]) -->
-        <div
-          id="hud-emote-menu"
-          class="hidden pointer-events-auto bg-[#12101f]/95 border border-amber-400/45 rounded-2xl p-2 shadow-2xl grid grid-cols-2 sm:grid-cols-3 gap-1.5 max-w-md"
-        >
-          <button type="button" data-emote="mercy" class="px-2.5 py-1.5 rounded-xl bg-white/8 hover:bg-amber-400/25 text-xs font-bold text-white cursor-pointer transition text-left">😱 Tha em anh ơi!</button>
-          <button type="button" data-emote="taunt" class="px-2.5 py-1.5 rounded-xl bg-white/8 hover:bg-amber-400/25 text-xs font-bold text-white cursor-pointer transition text-left">😜 Lêu lêu!</button>
-          <button type="button" data-emote="bark" class="px-2.5 py-1.5 rounded-xl bg-white/8 hover:bg-amber-400/25 text-xs font-bold text-white cursor-pointer transition text-left">🐺 Gâu gâu!</button>
-          <button type="button" data-emote="durian" class="px-2.5 py-1.5 rounded-xl bg-white/8 hover:bg-amber-400/25 text-xs font-bold text-white cursor-pointer transition text-left">🍈 Sầu riêng của tao!</button>
-          <button type="button" data-emote="halt" class="px-2.5 py-1.5 rounded-xl bg-white/8 hover:bg-sky-400/25 text-xs font-bold text-white cursor-pointer transition text-left">🚨 Đứng lại!</button>
-          <button type="button" data-emote="dance" class="px-2.5 py-1.5 rounded-xl bg-white/8 hover:bg-emerald-400/25 text-xs font-bold text-white cursor-pointer transition text-left">💃 Nhảy trêu ngươi!</button>
-        </div>
-
-        <!-- Phase B Tactical Gadgets + Quick-Chat Bar ([Z] [X] [C] [T]) -->
+        <!-- Phase B Tactical Gadgets + Circular Emoji Wheel Toggle ([Z] [X] [C] [T]) -->
         <div
           id="hud-gadget-bar"
           class="pointer-events-auto bg-[#161224]/86 border border-white/15 rounded-2xl px-2 py-1 shadow-xl flex items-center gap-1.5 flex-wrap justify-center"
@@ -1080,8 +1107,12 @@ export class HUD {
           <span><kbd class="px-1.5 py-0.5 rounded bg-white/15 text-amber-300 font-semibold">1/2</kbd> Đổi đồ</span>
           <span><kbd class="px-1.5 py-0.5 rounded bg-white/15 text-rose-300 font-semibold">Q</kbd> Đánh choáng</span>
           <span><kbd class="px-1.5 py-0.5 rounded bg-white/15 text-purple-200 font-semibold">B</kbd> Cửa hàng</span>
-          <span id="hud-mouse-hint"><kbd class="px-1.5 py-0.5 rounded bg-white/15 text-amber-200 font-semibold">Click / Kéo</kbd> Xoay</span>
+          <span><kbd class="px-1.5 py-0.5 rounded bg-white/15 text-amber-300 font-semibold">T</kbd> Emoji</span>
+          <span id="hud-mouse-hint"><kbd class="px-1.5 py-0.5 rounded bg-white/15 text-amber-200 font-semibold">Ctrl</kbd> Ghim chuột</span>
+          <span><kbd class="px-1.5 py-0.5 rounded bg-white/15 text-rose-200 font-semibold">ESC</kbd> Menu</span>
         </div>
+      </div>
+
       </div>
     `;
   }
@@ -1508,14 +1539,15 @@ export class HUD {
         : 'w-full flex items-center justify-center gap-1 py-1 px-2 rounded-lg bg-white/5 border border-white/15 text-[11px] font-sans font-semibold text-white/55 whitespace-nowrap';
     }
 
-    this.crosshairEl.style.opacity = telemetry.pointerLocked && !shopOpen ? '1' : '0';
+    this.crosshairEl.style.opacity =
+      telemetry.pointerLocked && !shopOpen && !this.emoteWheel.isOpen() ? '1' : '0';
     if (this.lastPointerLocked !== telemetry.pointerLocked) {
       this.lastPointerLocked = telemetry.pointerLocked;
       const mouseHint = document.getElementById('hud-mouse-hint');
       if (mouseHint) {
         mouseHint.innerHTML = telemetry.pointerLocked
-          ? `<kbd class="px-1.5 py-0.5 rounded bg-white/15 text-emerald-300 font-semibold">ESC</kbd> Mở chuột`
-          : `<kbd class="px-1.5 py-0.5 rounded bg-white/15 text-amber-200 font-semibold">Click / Kéo</kbd> Xoay`;
+          ? `<kbd class="px-1.5 py-0.5 rounded bg-emerald-400/25 border border-emerald-300/40 text-emerald-200 font-semibold">Ctrl</kbd> Thoát chuột`
+          : `<kbd class="px-1.5 py-0.5 rounded bg-white/15 text-amber-200 font-semibold">Ctrl</kbd> Ghim chuột`;
       }
     }
 

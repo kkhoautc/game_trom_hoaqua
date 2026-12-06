@@ -180,6 +180,27 @@ export function createDefaultUserProfiles(): UserProfiles {
   };
 }
 
+/**
+ * Money & gear ONLY exist inside a 10-minute match ("Tiền và đồ chỉ được ở trong trận").
+ * Always returns fresh $0 + Lv.0 upgrades while preserving lifetime career stats.
+ */
+export function createFreshMatchProfiles(existing?: UserProfiles): UserProfiles {
+  return {
+    thief: {
+      role: 'thief',
+      money: 0,
+      upgrades: { ...DEFAULT_THIEF_UPGRADES },
+      stats: existing ? { ...existing.thief.stats } : { ...DEFAULT_THIEF_STATS },
+    },
+    guard: {
+      role: 'guard',
+      money: 0,
+      upgrades: { ...DEFAULT_GUARD_UPGRADES },
+      stats: existing ? { ...existing.guard.stats } : { ...DEFAULT_GUARD_STATS },
+    },
+  };
+}
+
 interface ProfileRow {
   user_id: number;
   role: PlayerRole;
@@ -189,28 +210,11 @@ interface ProfileRow {
 }
 
 function normalizeThiefProfile(row?: ProfileRow): ThiefProfile {
-  const u = (row?.upgrades ?? {}) as Partial<ThiefUpgrades>;
   const s = (row?.stats ?? {}) as Partial<ThiefStats>;
-  const hasKnife = Boolean(u.hasKnife);
-  const hasStick = Boolean(u.hasStick);
-  let equippedWeapon: 'none' | 'knife' | 'stick' = 'none';
-  if (u.equippedWeapon === 'knife' && hasKnife) equippedWeapon = 'knife';
-  else if (u.equippedWeapon === 'stick' && hasStick) equippedWeapon = 'stick';
-  else if (hasKnife) equippedWeapon = 'knife';
-  else if (hasStick) equippedWeapon = 'stick';
-
   return {
     role: 'thief',
-    money: Math.max(0, Math.floor(Number(row?.money ?? 0))),
-    upgrades: {
-      backpackLevel: Math.max(0, Math.min(5, Math.floor(Number(u.backpackLevel ?? 0)))),
-      toolLevel: Math.max(0, Math.min(5, Math.floor(Number(u.toolLevel ?? 0)))),
-      bootsLevel: Math.max(0, Math.min(5, Math.floor(Number(u.bootsLevel ?? 0)))),
-      armorLevel: Math.max(0, Math.min(5, Math.floor(Number(u.armorLevel ?? 0)))),
-      hasKnife,
-      hasStick,
-      equippedWeapon,
-    },
+    money: 0,
+    upgrades: { ...DEFAULT_THIEF_UPGRADES },
     stats: {
       cropsStolen: Math.max(0, Math.floor(Number(s.cropsStolen ?? 0))),
       totalEarned: Math.max(0, Math.floor(Number(s.totalEarned ?? 0))),
@@ -220,21 +224,11 @@ function normalizeThiefProfile(row?: ProfileRow): ThiefProfile {
 }
 
 function normalizeGuardProfile(row?: ProfileRow): GuardProfile {
-  const u = (row?.upgrades ?? {}) as Partial<GuardUpgrades>;
   const s = (row?.stats ?? {}) as Partial<GuardStats>;
-  const hasDog = Boolean(u.hasDog);
-  const dogLevel = hasDog ? Math.max(1, Math.min(5, Math.floor(Number(u.dogLevel ?? 1)))) : 0;
-
   return {
     role: 'guard',
-    money: Math.max(0, Math.floor(Number(row?.money ?? 0))),
-    upgrades: {
-      flashlightLevel: Math.max(0, Math.min(5, Math.floor(Number(u.flashlightLevel ?? 0)))),
-      hasDog,
-      dogLevel,
-      bootsLevel: Math.max(0, Math.min(5, Math.floor(Number(u.bootsLevel ?? 0)))),
-      gunLevel: Math.max(0, Math.min(5, Math.floor(Number(u.gunLevel ?? 0)))),
-    },
+    money: 0,
+    upgrades: { ...DEFAULT_GUARD_UPGRADES },
     stats: {
       thievesCaught: Math.max(0, Math.floor(Number(s.thievesCaught ?? 0))),
       hitsLanded: Math.max(0, Math.floor(Number(s.hitsLanded ?? 0))),
@@ -286,32 +280,34 @@ export async function getUserProfiles(userId: number): Promise<UserProfiles> {
 export async function savePlayerProfile(
   userId: number,
   role: PlayerRole,
-  money: number,
-  upgrades: ThiefUpgrades | GuardUpgrades,
+  _money: number,
+  _upgrades: ThiefUpgrades | GuardUpgrades,
   stats: ThiefStats | GuardStats
 ): Promise<void> {
   // Guest players use negative in-memory userIds; skip PostgreSQL writes until upgraded!
   if (userId < 0) return;
+  // Money & equipment are strictly match-only: persist ONLY lifetime stats, keeping DB money=0 & default upgrades.
+  const defaultUpgrades = role === 'guard' ? DEFAULT_GUARD_UPGRADES : DEFAULT_THIEF_UPGRADES;
   await query(
     `
       INSERT INTO player_profiles (user_id, role, money, upgrades, stats)
-      VALUES ($1, $2, $3, $4::jsonb, $5::jsonb)
+      VALUES ($1, $2, 0, $3::jsonb, $4::jsonb)
       ON CONFLICT (user_id, role)
       DO UPDATE SET
-        money = EXCLUDED.money,
+        money = 0,
         upgrades = EXCLUDED.upgrades,
         stats = EXCLUDED.stats;
     `,
-    [userId, role, Math.max(0, Math.floor(money)), JSON.stringify(upgrades), JSON.stringify(stats)]
+    [userId, role, JSON.stringify(defaultUpgrades), JSON.stringify(stats)]
   );
 }
 
 // =========================================================================
-// AUTHORITATIVE SHOP PURCHASE & TRANSACTION MUTATORS (persist to Neon DB)
+// AUTHORITATIVE IN-MATCH SHOP MUTATORS (match-only money & gear; reset each match!)
 // =========================================================================
 
 export async function applyThiefBuyTool(
-  userId: number,
+  _userId: number,
   profile: ThiefProfile,
   tool: ThiefToolKey
 ): Promise<{ ok: boolean; error?: string; profile: ThiefProfile }> {
@@ -335,12 +331,11 @@ export async function applyThiefBuyTool(
     profile.upgrades.equippedWeapon = 'stick';
   }
 
-  await savePlayerProfile(userId, 'thief', profile.money, profile.upgrades, profile.stats);
   return { ok: true, profile };
 }
 
 export async function applyThiefBuyUpgrade(
-  userId: number,
+  _userId: number,
   profile: ThiefProfile,
   key: ThiefUpgradeKey
 ): Promise<{ ok: boolean; error?: string; newLevel?: number; profile: ThiefProfile }> {
@@ -356,12 +351,11 @@ export async function applyThiefBuyUpgrade(
 
   profile.money -= cost;
   profile.upgrades[key] = cur + 1;
-  await savePlayerProfile(userId, 'thief', profile.money, profile.upgrades, profile.stats);
   return { ok: true, newLevel: profile.upgrades[key], profile };
 }
 
 export async function applyGuardShopPurchase(
-  userId: number,
+  _userId: number,
   profile: GuardProfile,
   item: GuardShopItemKey
 ): Promise<{ ok: boolean; error?: string; newLevel?: number; profile: GuardProfile }> {
@@ -379,7 +373,6 @@ export async function applyGuardShopPurchase(
     profile.money -= GUARD_BUY_DOG_COST;
     profile.upgrades.hasDog = true;
     profile.upgrades.dogLevel = 1;
-    await savePlayerProfile(userId, 'guard', profile.money, profile.upgrades, profile.stats);
     return { ok: true, newLevel: 1, profile };
   }
 
@@ -397,7 +390,6 @@ export async function applyGuardShopPurchase(
     }
     profile.money -= cost;
     profile.upgrades.dogLevel = cur + 1;
-    await savePlayerProfile(userId, 'guard', profile.money, profile.upgrades, profile.stats);
     return { ok: true, newLevel: profile.upgrades.dogLevel, profile };
   }
 
@@ -412,6 +404,5 @@ export async function applyGuardShopPurchase(
   }
   profile.money -= cost;
   profile.upgrades[item] = cur + 1;
-  await savePlayerProfile(userId, 'guard', profile.money, profile.upgrades, profile.stats);
   return { ok: true, newLevel: profile.upgrades[item], profile };
 }

@@ -123,6 +123,9 @@ export class MatchSummaryModal {
           <div id="mvp-next-match-countdown" class="mt-1.5 text-xs font-extrabold text-emerald-300">
             ⏱️ Ván mới bắt đầu sau ${this.countdownSec}s...
           </div>
+          <div class="mt-1 text-[11px] font-semibold text-amber-200/85">
+            🔄 Ván mới (10 phút): Toàn bộ tiền & trang bị sẽ được đặt lại về $0 cho công bằng!
+          </div>
         </div>
 
         <div class="mt-4 grid grid-cols-1 sm:grid-cols-2 gap-3">

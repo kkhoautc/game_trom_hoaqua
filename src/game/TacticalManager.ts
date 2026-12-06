@@ -541,15 +541,15 @@ export class TacticalManager {
     payload: EmoteBroadcastPayload,
     isLocal: boolean
   ): void {
-    const bg = payload.role === 'guard' ? 'rgba(12, 36, 62, 0.92)' : 'rgba(46, 30, 10, 0.92)';
+    const bg = payload.role === 'guard' ? 'rgba(12, 36, 62, 0.94)' : 'rgba(46, 30, 10, 0.94)';
     const border = payload.role === 'guard' ? '#38bdf8' : '#fbbf24';
-    const sprite = this.createTextSprite(payload.text, bg, border, '#ffffff', 3.0, 0.72);
-    sprite.position.set(payload.x, 2.85, payload.z);
+    const sprite = this.createTextSprite(payload.text, bg, border, '#ffffff', 3.35, 0.82);
+    sprite.position.set(payload.x, 2.95, payload.z);
     this.rootGroup.add(sprite);
     this.floatingBanners.push({
       sprite,
       age: 0,
-      maxAge: 3.1,
+      maxAge: 3.3,
       followSocketId: isLocal ? '__LOCAL__' : payload.senderSocketId,
       baseX: payload.x,
       baseZ: payload.z,

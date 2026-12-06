@@ -126,6 +126,16 @@ export interface RoomBotsSnapshot {
 export interface RoomJoinOptions {
   roomCode?: string;
   createPrivate?: boolean;
+  useMatchmaking?: boolean;
+}
+
+export interface MatchmakingStatusPayload {
+  remainingSec: number;
+  totalSec: number;
+  queuedCount: number;
+  guardCount: number;
+  thiefCount: number;
+  players: Array<{ username: string; role: PlayerRole }>;
 }
 
 export interface RoomInitPayload {
@@ -212,6 +222,8 @@ export interface DogBarkPayload {
 export interface SocketClientCallbacks {
   onRoomInit?: (payload: RoomInitPayload) => void;
   onJoinError?: (message: string) => void;
+  onMatchmakingStatus?: (status: MatchmakingStatusPayload) => void;
+  onMatchmakingCancelled?: (reason?: string) => void;
   onPlayerJoined?: (payload: {
     player: SerializedRoomPlayer;
     guardOnlineCount: number;
@@ -247,7 +259,11 @@ export interface SocketClientCallbacks {
   onGuardSalary?: (payload: { amount: number; money: number; profile?: GuardProfile }) => void;
   onMatchState?: (state: MatchStateSnapshot) => void;
   onMatchEnded?: (summary: MatchSummaryPayload) => void;
-  onMatchStarted?: (payload: { matchNumber: number; durationSec: number }) => void;
+  onMatchStarted?: (payload: {
+    matchNumber: number;
+    durationSec: number;
+    resetProfiles?: UserProfiles;
+  }) => void;
   onMapEventState?: (state: MapEventState) => void;
   onEventClaimed?: (payload: {
     winnerSocketId: string;
@@ -295,6 +311,7 @@ export class SocketClient {
     characterModel?: string;
     roomCode?: string;
     createPrivate?: boolean;
+    useMatchmaking?: boolean;
   } | null = null;
 
   constructor(
@@ -313,6 +330,23 @@ export class SocketClient {
     return this.selfSocketId;
   }
 
+  private emitPendingJoin(socket: Socket): void {
+    if (!this.pendingJoin) return;
+    if (
+      this.pendingJoin.useMatchmaking &&
+      !this.pendingJoin.roomCode &&
+      !this.pendingJoin.createPrivate
+    ) {
+      socket.emit('matchmaking:join', {
+        token: this.pendingJoin.token,
+        role: this.pendingJoin.role,
+        characterModel: this.pendingJoin.characterModel,
+      });
+    } else {
+      socket.emit('join_game', this.pendingJoin);
+    }
+  }
+
   public connectAndJoin(
     token: string,
     role: PlayerRole,
@@ -325,11 +359,12 @@ export class SocketClient {
       characterModel,
       roomCode: roomOpts?.roomCode,
       createPrivate: roomOpts?.createPrivate,
+      useMatchmaking: roomOpts?.useMatchmaking,
     };
 
     if (this.socket) {
       if (this.socket.connected) {
-        this.socket.emit('join_game', this.pendingJoin);
+        this.emitPendingJoin(this.socket);
       } else {
         this.socket.connect();
       }
@@ -346,9 +381,7 @@ export class SocketClient {
 
     socket.on('connect', () => {
       this.selfSocketId = socket.id ?? null;
-      if (this.pendingJoin) {
-        socket.emit('join_game', this.pendingJoin);
-      }
+      this.emitPendingJoin(socket);
     });
 
     socket.on('connect_error', (err) => {
@@ -357,8 +390,26 @@ export class SocketClient {
       );
     });
 
+    socket.on('matchmaking:status', (status: MatchmakingStatusPayload) => {
+      this.callbacks.onMatchmakingStatus?.(status);
+    });
+
+    socket.on('matchmaking:cancelled', (payload?: { reason?: string }) => {
+      this.pendingJoin = null;
+      this.callbacks.onMatchmakingCancelled?.(payload?.reason);
+    });
+
     socket.on('room:init', (payload: RoomInitPayload) => {
       this.selfSocketId = payload.selfSocketId;
+      // Once matched into a real room, future reconnects should re-join that room code instead of re-queuing
+      if (this.pendingJoin) {
+        this.pendingJoin = {
+          ...this.pendingJoin,
+          useMatchmaking: false,
+          roomCode: payload.roomCode,
+          createPrivate: false,
+        };
+      }
       this.callbacks.onRoomInit?.(payload);
     });
 
@@ -434,9 +485,12 @@ export class SocketClient {
       this.callbacks.onMatchEnded?.(summary);
     });
 
-    socket.on('match:started', (payload: { matchNumber: number; durationSec: number }) => {
-      this.callbacks.onMatchStarted?.(payload);
-    });
+    socket.on(
+      'match:started',
+      (payload: { matchNumber: number; durationSec: number; resetProfiles?: UserProfiles }) => {
+        this.callbacks.onMatchStarted?.(payload);
+      }
+    );
 
     socket.on('event:state', (state: MapEventState) => {
       this.callbacks.onMapEventState?.(state);
@@ -708,6 +762,13 @@ export class SocketClient {
   public sendEmote(emoteId: EmotePresetId): void {
     if (!this.socket?.connected) return;
     this.socket.emit('chat:emote', { emoteId });
+  }
+
+  public cancelMatchmaking(): void {
+    this.pendingJoin = null;
+    if (this.socket?.connected) {
+      this.socket.emit('matchmaking:cancel');
+    }
   }
 
   public leaveRoom(): void {
