@@ -246,7 +246,7 @@ export class ShopModal {
           <div>
             <div class="flex flex-wrap items-center gap-2">
               <h2 class="text-lg font-extrabold tracking-wide text-sky-200">TRẠM TRANG BỊ PHE BẢO VỆ</h2>
-              <span class="px-2 py-0.5 rounded-full text-[10px] font-bold uppercase bg-sky-500/20 text-sky-300 border border-sky-400/40">⏱️ Dùng trong trận (10 phút)</span>
+              <span class="px-2 py-0.5 rounded-full text-[10px] font-bold uppercase bg-sky-500/20 text-sky-300 border border-sky-400/40">⏱️ Dùng trong trận (7 phút)</span>
               <span class="px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-500/20 text-emerald-300 border border-emerald-400/40">🔦 Đèn pin MAX 76m · 32° (Mở sẵn)</span>
             </div>
             <p class="text-xs text-white/60 mt-0.5">Tiền & trang bị chỉ có hiệu lực trong trận hiện tại — Ván mới đặt lại từ $0!</p>
@@ -405,7 +405,7 @@ export class ShopModal {
                 </div>
                 <div class="flex items-center gap-1 mt-2">${makePips(gunLvl)}</div>
                 <p class="text-xs text-white/65 mt-2 leading-relaxed">
-                  Cơ chế <strong class="text-emerald-300">Hitscan FPS tức thì</strong> (như CrossFire / Valorant — bấm là trúng ngay, không chờ đạn bay!), bắn liên thanh <strong class="text-cyan-200">6.5 → 10.0 viên/s</strong>. Thân <strong class="text-sky-200">${gunBodyCur} HP</strong>, bắn vào <strong class="text-amber-300">ĐẦU x3 (${gunHeadCur} HP)</strong>!
+                  Cơ chế <strong class="text-emerald-300">Hitscan FPS tức thì</strong> (<strong class="text-amber-200">30 viên/băng · đạn ∞ · nạp [R] 3s</strong>), bắn liên thanh <strong class="text-cyan-200">6.5 → 10.0 viên/s</strong>. Thân <strong class="text-sky-200">${gunBodyCur} HP</strong>, bắn vào <strong class="text-amber-300">ĐẦU x3 (${gunHeadCur} HP)</strong>!
                 </p>
               </div>
               <div class="flex items-center justify-between gap-2 pt-2.5 border-t border-white/10">
@@ -665,7 +665,7 @@ export class ShopModal {
             <div class="flex items-center gap-2.5">
               <h2 class="text-lg font-extrabold tracking-wide text-amber-200">NGƯỜI THU MUA NÔNG SẢN</h2>
               <span class="px-2 py-0.5 rounded-full text-[10px] font-bold uppercase bg-emerald-500/20 text-emerald-300 border border-emerald-400/40">
-                ⏱️ Dùng trong trận (10 phút)
+                ⏱️ Dùng trong trận (7 phút)
               </span>
             </div>
             <p class="text-xs text-white/60 mt-0.5">Bán Ngô → Mua Dao ($60) → Mua Gậy ($180) • Tiền & đồ sẽ đặt lại về $0 khi sang ván mới!</p>

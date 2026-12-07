@@ -909,7 +909,7 @@ export class AuthOverlay {
             ${this.renderMatchmakingPlayersHtml(st.players)}
           </div>
           <p class="mt-2.5 text-[11px] text-white/55 leading-relaxed">
-            Người chơi ghép trận trong 10 giây này sẽ <strong class="text-white/85">vào chung 1 phòng mới (10:00)</strong>. Các vị trí còn trống sẽ tự động bù Bot chuẩn <strong class="text-amber-200">10 Bảo vệ / 5 Trộm</strong>.
+            Người chơi ghép trận trong 10 giây này sẽ <strong class="text-white/85">vào chung 1 phòng mới (07:00)</strong>. Các vị trí còn trống sẽ tự động bù Bot chuẩn <strong class="text-amber-200">10 Bảo vệ / 5 Trộm</strong>.
           </p>
         </div>
 

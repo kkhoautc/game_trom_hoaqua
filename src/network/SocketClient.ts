@@ -586,6 +586,11 @@ export class SocketClient {
     this.socket.emit('combat:shoot', { origin, dir, speed, aimHit });
   }
 
+  public emitReload(): void {
+    if (!this.socket?.connected) return;
+    this.socket.emit('combat:reload');
+  }
+
   public emitMelee(
     origin: { x: number; y: number; z: number },
     dir: { x: number; z: number },

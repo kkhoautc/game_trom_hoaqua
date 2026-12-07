@@ -201,7 +201,7 @@ export class RoomManager {
 
     const targetRoom = this.allocateFreshPublicRoomForBatch();
     console.log(
-      `[RoomManager] 🎯 Ghép trận hoàn tất (${batch.length} người chơi) -> Phòng ${targetRoom.roomCode} (10:00 mới)`
+      `[RoomManager] 🎯 Ghép trận hoàn tất (${batch.length} người chơi) -> Phòng ${targetRoom.roomCode} (07:00 mới)`
     );
 
     for (const q of batch) {
@@ -473,6 +473,10 @@ export class RoomManager {
 
     socket.on('combat:shoot', (payload) => {
       this.socketToRoom.get(socket.id)?.handleCombatShoot(socket, payload);
+    });
+
+    socket.on('combat:reload', () => {
+      this.socketToRoom.get(socket.id)?.handleCombatReload(socket.id);
     });
 
     socket.on('combat:melee', (payload) => {

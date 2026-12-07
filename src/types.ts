@@ -357,6 +357,11 @@ export interface PlayerTelemetry {
   equippedWeapon: EquippedWeapon;
   isAttacking: boolean;
   gunCooldownRatio: number; // 0 = ready, 1 = just fired
+  ammoInMag: number; // Guard current magazine rounds (0..30)
+  magCapacity: number; // Guard magazine size (30, infinite reserve!)
+  isReloading: boolean;
+  reloadRemaining: number; // seconds left in 3.0s reload
+  reloadDuration: number; // 3.0s
   stunRemaining: number; // seconds remaining if Guard was stunned by Thief melee
   rootRemaining?: number; // seconds remaining if Thief stepped in Bear Trap
   isInSmoke?: boolean;

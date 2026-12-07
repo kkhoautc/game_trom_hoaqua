@@ -70,6 +70,8 @@ export interface PlayerCallbacks {
     speed: number,
     aimHit?: GuardAimHitInfo
   ) => void;
+  onGuardReloadStart?: (manual: boolean) => void;
+  onGuardReloadComplete?: () => void;
   resolveGuardAim?: (
     rayOrigin: THREE.Vector3,
     rayDir: THREE.Vector3,
@@ -111,13 +113,13 @@ export class Player {
   public readonly position: THREE.Vector3;
   public readonly collisionRadius = 0.45;
 
-  // Public night vision, flashlight & bush stealth state (Thief: 36m/22°, Guard: 36..76m / 22..32°)
+  // Public night vision, flashlight & bush stealth state (BOTH Thief & Guard have MAX 76m / 32° flashlight!)
   public isFlashlightOn = true;
   public isHiddenInBush = false;
   public readonly flashlightDirection = new THREE.Vector3(0, 0, -1);
   public readonly flashlightOrigin = new THREE.Vector3();
-  public flashlightRange = 36;
-  public flashlightHalfAngle = THREE.MathUtils.degToRad(22);
+  public flashlightRange = 76;
+  public flashlightHalfAngle = THREE.MathUtils.degToRad(32);
 
   private readonly ambientFootLight: THREE.PointLight;
   private readonly flashlight: THREE.SpotLight;
@@ -166,10 +168,14 @@ export class Player {
   private readonly slashArcMat: THREE.MeshBasicMaterial;
   private readonly attackForwardVec = new THREE.Vector3();
 
-  // Guard CrossFire/Valorant instant-hitscan FPS rifle state (thin tracers + muzzle flash + impact sparks + light recoil)
+  // Guard CrossFire/Valorant instant-hitscan FPS rifle state (30-round mag, infinite reserve, 3.0s reload!)
   private gunCooldown = 0;
   private gunMaxCooldown = 0.155;
   private gunAimTimer = 0;
+  private readonly magCapacity = 30;
+  private ammoInMag = 30;
+  private readonly reloadDuration = 3.0;
+  private reloadTimer = 0;
   private isGuardFiringHeld = false;
   private isRightMouseAds = false;
   private recoilPitchAccum = 0;
@@ -283,10 +289,10 @@ export class Player {
     this.ambientFootLight.position.set(0, 0.85, 0);
     this.rig.group.add(this.ambientFootLight);
 
-    // 2. Tactical Flashlight SpotLight toggled with [F]: DOUBLED 36m range, 22° half-cone
+    // 2. Tactical Flashlight SpotLight toggled with [F]: MAX 76m range, 32° half-cone for BOTH roles!
     this.flashlight = new THREE.SpotLight(
       0xfff4d9,
-      95,
+      185,
       this.flashlightRange,
       this.flashlightHalfAngle,
       0.44,
@@ -295,7 +301,7 @@ export class Player {
     this.flashlight.castShadow = true;
     this.flashlight.shadow.mapSize.set(512, 512);
     this.flashlight.shadow.camera.near = 0.6;
-    this.flashlight.shadow.camera.far = 36;
+    this.flashlight.shadow.camera.far = 78;
     this.flashlight.shadow.bias = -0.0008;
     this.flashlight.shadow.normalBias = 0.035;
     this.flashlight.visible = this.isFlashlightOn;
@@ -571,6 +577,8 @@ export class Player {
       this.gunMaxCooldown = (155 - Math.max(0, Math.min(5, this.guardUpgrades.gunLevel)) * 11) / 1000;
       this.gunCooldown = 0;
       this.gunAimTimer = 0;
+      this.ammoInMag = this.magCapacity;
+      this.reloadTimer = 0;
       this.isGuardFiringHeld = false;
       this.isRightMouseAds = false;
       // Crisp Over-the-Shoulder FPS camera framing (eye-level, unobstructed center crosshair!)
@@ -591,18 +599,20 @@ export class Player {
     } else {
       this.isGuardFiringHeld = false;
       this.isRightMouseAds = false;
+      this.reloadTimer = 0;
       this.rig.group.visible = true;
       this.targetDistance = 7.4;
       this.currentDistance = 7.4;
       this.targetPitch = Math.max(this.minPitch, Math.min(this.maxPitch, 0.2));
       this.currentPitch = this.targetPitch;
-      this.flashlightRange = 36;
-      this.flashlightHalfAngle = THREE.MathUtils.degToRad(22);
+      // Thief ALSO starts with MAX 76m / 32° warm flashlight!
+      this.flashlightRange = 76;
+      this.flashlightHalfAngle = THREE.MathUtils.degToRad(32);
       this.flashlight.color.setHex(0xfff4d9);
-      this.flashlight.intensity = 95;
-      this.flashlight.distance = 36;
+      this.flashlight.intensity = 185;
+      this.flashlight.distance = 76;
       this.flashlight.angle = this.flashlightHalfAngle;
-      this.flashlight.shadow.camera.far = 36;
+      this.flashlight.shadow.camera.far = 78;
       this.flashlight.shadow.camera.updateProjectionMatrix();
       this.syncEquippedWeaponMesh();
     }
@@ -612,6 +622,8 @@ export class Player {
 
   public spawnAt(pos: THREE.Vector3, faceBuyer = false): void {
     this.cancelHarvest();
+    this.ammoInMag = this.magCapacity;
+    this.reloadTimer = 0;
     this.position.copy(pos);
     this.position.y = 0;
     this.velocityY = 0;
@@ -755,11 +767,30 @@ export class Player {
     return this.triggerMeleeAttack();
   }
 
+  public triggerGuardReload(manual = true): boolean {
+    if (!this.inputEnabled) return false;
+    if (this.role !== 'guard') return false;
+    if (this.reloadTimer > 0) return false;
+    if (this.ammoInMag >= this.magCapacity) return false;
+
+    this.reloadTimer = this.reloadDuration;
+    this.isGuardFiringHeld = false;
+    this.callbacks.onGuardReloadStart?.(manual);
+    return true;
+  }
+
   public triggerGuardShoot(): boolean {
     if (!this.inputEnabled) return false;
     if (this.role !== 'guard') return false;
     if (this.stunTimer > 0) return false;
+    if (this.reloadTimer > 0) return false;
+    if (this.ammoInMag <= 0) {
+      this.triggerGuardReload(false);
+      return false;
+    }
     if (this.gunCooldown > 0) return false;
+
+    this.ammoInMag = Math.max(0, this.ammoInMag - 1);
 
     const camFwdX = -Math.sin(this.currentYaw);
     const camFwdZ = -Math.cos(this.currentYaw);
@@ -922,6 +953,13 @@ export class Player {
       speed,
       resolved?.hitTarget
     );
+
+    // Auto-reload immediately when the 30-round magazine hits 0!
+    if (this.ammoInMag <= 0) {
+      this.reloadTimer = this.reloadDuration;
+      this.isGuardFiringHeld = false;
+      this.callbacks.onGuardReloadStart?.(false);
+    }
     return true;
   }
 
@@ -1063,6 +1101,8 @@ export class Player {
       this.switchWeapon('stick');
     } else if (e.code === 'KeyQ' && !wasDown) {
       this.triggerPrimaryAction();
+    } else if (e.code === 'KeyR' && !wasDown && this.role === 'guard') {
+      this.triggerGuardReload(true);
     } else if (e.code === 'KeyE' && !wasDown && this.role === 'thief') {
       // Near Quầy Thu Mua, pressing E attempts to open the Shop (blocked if being chased!)
       if (this.world.isNearShopArea(this.position.x, this.position.z)) {
@@ -1254,6 +1294,13 @@ export class Player {
     if (this.gunAimTimer > 0) {
       this.gunAimTimer = Math.max(0, this.gunAimTimer - dt);
     }
+    if (this.reloadTimer > 0) {
+      this.reloadTimer = Math.max(0, this.reloadTimer - dt);
+      if (this.reloadTimer <= 0) {
+        this.ammoInMag = this.magCapacity;
+        this.callbacks.onGuardReloadComplete?.();
+      }
+    }
     if (this.stunTimer > 0) {
       this.stunTimer = Math.max(0, this.stunTimer - dt);
       const showHalo = this.stunTimer > 0;
@@ -1300,6 +1347,7 @@ export class Player {
       this.inputEnabled &&
       !this.cameraMousePaused &&
       this.stunTimer <= 0 &&
+      this.reloadTimer <= 0 &&
       (this.isGuardFiringHeld || this.keys.has('KeyQ')) &&
       this.gunCooldown <= 0
     ) {
@@ -2054,6 +2102,11 @@ export class Player {
         this.role === 'guard'
           ? Math.min(1, this.gunCooldown / Math.max(0.1, this.gunMaxCooldown))
           : 0,
+      ammoInMag: this.role === 'guard' ? this.ammoInMag : 0,
+      magCapacity: this.magCapacity,
+      isReloading: this.role === 'guard' && this.reloadTimer > 0,
+      reloadRemaining: this.role === 'guard' ? this.reloadTimer : 0,
+      reloadDuration: this.reloadDuration,
       stunRemaining: this.stunTimer,
       rootRemaining: this.rootTimer,
       isInSmoke: this.isInSmoke,

@@ -375,6 +375,68 @@ export class AudioSynth {
   }
 
   // =========================================================================
+  // 2d. NẠP ĐẠN FPS (BẢO VỆ) — Tháo băng đạn & kéo khóa nòng khi nạp xong 3s!
+  // =========================================================================
+  public playReloadStart(): void {
+    const r = this.ready();
+    if (!r) return;
+    const { ctx, out } = r;
+    const t = ctx.currentTime + 0.005;
+
+    // Crisp metallic mag-release double click
+    const clicks = [
+      { freq: 620, endFreq: 310, offset: 0, dur: 0.055, gain: 0.24 },
+      { freq: 440, endFreq: 210, offset: 0.085, dur: 0.075, gain: 0.2 },
+    ];
+    for (const c of clicks) {
+      const osc = ctx.createOscillator();
+      osc.type = 'triangle';
+      osc.frequency.setValueAtTime(c.freq, t + c.offset);
+      osc.frequency.exponentialRampToValueAtTime(c.endFreq, t + c.offset + c.dur);
+      const g = ctx.createGain();
+      g.gain.setValueAtTime(0.0001, t + c.offset);
+      g.gain.linearRampToValueAtTime(c.gain, t + c.offset + 0.006);
+      g.gain.exponentialRampToValueAtTime(0.001, t + c.offset + c.dur);
+      osc.connect(g);
+      g.connect(out);
+      osc.start(t + c.offset);
+      osc.stop(t + c.offset + c.dur + 0.01);
+    }
+  }
+
+  public playReloadComplete(): void {
+    const r = this.ready();
+    if (!r) return;
+    const { ctx, out } = r;
+    const t = ctx.currentTime + 0.004;
+
+    // Tactical bolt-rack "CHK-CLACK!" signaling 30/∞ magazine ready!
+    const steps = [
+      { freq: 520, endFreq: 880, offset: 0, dur: 0.06, gain: 0.24 },
+      { freq: 1120, endFreq: 690, offset: 0.08, dur: 0.09, gain: 0.3 },
+    ];
+    for (const s of steps) {
+      const osc = ctx.createOscillator();
+      osc.type = 'sawtooth';
+      osc.frequency.setValueAtTime(s.freq, t + s.offset);
+      osc.frequency.exponentialRampToValueAtTime(s.endFreq, t + s.offset + s.dur);
+      const bp = ctx.createBiquadFilter();
+      bp.type = 'bandpass';
+      bp.frequency.setValueAtTime(1400, t + s.offset);
+      bp.Q.value = 1.6;
+      const g = ctx.createGain();
+      g.gain.setValueAtTime(0.0001, t + s.offset);
+      g.gain.linearRampToValueAtTime(s.gain, t + s.offset + 0.005);
+      g.gain.exponentialRampToValueAtTime(0.001, t + s.offset + s.dur);
+      osc.connect(bp);
+      bp.connect(g);
+      g.connect(out);
+      osc.start(t + s.offset);
+      osc.stop(t + s.offset + s.dur + 0.012);
+    }
+  }
+
+  // =========================================================================
   // 3. TIẾNG HÁI ĐỒ — Âm pop ngắn gọn + tiếng lá sột soạt nhẹ
   // =========================================================================
   public playHarvest(): void {

@@ -192,7 +192,7 @@ export class RemotePlayerManager {
     const isGuard = role === 'guard';
     const canvas = document.createElement('canvas');
     canvas.width = 256;
-    canvas.height = isGuard ? 64 : 96;
+    canvas.height = 64;
     const tex = new THREE.CanvasTexture(canvas);
     tex.colorSpace = THREE.SRGBColorSpace;
     this.paintNametagCanvas(canvas, tex, username, role, hp, maxHp);
@@ -200,12 +200,14 @@ export class RemotePlayerManager {
     const mat = new THREE.SpriteMaterial({
       map: tex,
       transparent: true,
+      opacity: isGuard ? 1 : 0.78,
       depthTest: true,
       fog: true,
     });
     const sprite = new THREE.Sprite(mat);
-    sprite.scale.set(2.25, isGuard ? 0.56 : 0.84, 1);
-    sprite.position.set(0, isGuard ? 2.55 : 2.62, 0);
+    // Thief nametag shrunk to 1/2 size (and NO HP bar!) so Thieves stay stealthy in the dark!
+    sprite.scale.set(isGuard ? 2.2 : 1.1, isGuard ? 0.55 : 0.28, 1);
+    sprite.position.set(0, isGuard ? 2.55 : 2.16, 0);
     return { sprite, canvas, tex };
   }
 
@@ -214,20 +216,20 @@ export class RemotePlayerManager {
     tex: THREE.CanvasTexture,
     username: string,
     role: PlayerRole,
-    hp: number,
-    maxHp: number
+    _hp: number,
+    _maxHp: number
   ): void {
     const ctx = canvas.getContext('2d')!;
     const isGuard = role === 'guard';
     ctx.clearRect(0, 0, canvas.width, canvas.height);
 
-    // Rounded dark pill with role border
+    // Rounded dark pill with role border (NO HP bar above Thieves!)
     const rx = 8;
-    const ry = isGuard ? 10 : 6;
+    const ry = 10;
     const rw = 240;
     const rh = 44;
-    ctx.fillStyle = isGuard ? 'rgba(12, 26, 48, 0.88)' : 'rgba(34, 24, 12, 0.90)';
-    ctx.strokeStyle = isGuard ? '#38bdf8' : '#fbbf24';
+    ctx.fillStyle = isGuard ? 'rgba(12, 26, 48, 0.88)' : 'rgba(30, 20, 12, 0.78)';
+    ctx.strokeStyle = isGuard ? '#38bdf8' : 'rgba(251, 191, 36, 0.68)';
     ctx.lineWidth = 3;
     ctx.beginPath();
     ctx.roundRect(rx, ry, rw, rh, 14);
@@ -241,38 +243,6 @@ export class RemotePlayerManager {
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
     ctx.fillText(label, canvas.width / 2, ry + rh / 2 + 1);
-
-    // Live HP Bar directly beneath every Human Thief's nametag!
-    if (!isGuard) {
-      const safeMax = Math.max(1, Math.round(maxHp));
-      const safeHp = Math.max(0, Math.min(safeMax, Math.round(hp)));
-      const ratio = safeHp / safeMax;
-
-      const bx = 20;
-      const by = 58;
-      const bw = 216;
-      const bh = 25;
-      ctx.fillStyle = 'rgba(10, 12, 20, 0.92)';
-      ctx.strokeStyle = 'rgba(255, 255, 255, 0.5)';
-      ctx.lineWidth = 2;
-      ctx.beginPath();
-      ctx.roundRect(bx, by, bw, bh, 8);
-      ctx.fill();
-      ctx.stroke();
-
-      if (ratio > 0) {
-        ctx.fillStyle = ratio > 0.6 ? '#22c55e' : ratio > 0.3 ? '#f59e0b' : '#ef4444';
-        ctx.beginPath();
-        ctx.roundRect(bx + 2, by + 2, Math.max(6, (bw - 4) * ratio), bh - 4, 6);
-        ctx.fill();
-      }
-
-      ctx.fillStyle = '#ffffff';
-      ctx.font = 'bold 14px ui-monospace, SFMono-Regular, monospace';
-      ctx.textAlign = 'center';
-      ctx.textBaseline = 'middle';
-      ctx.fillText(`${safeHp} / ${safeMax} HP`, canvas.width / 2, by + bh / 2 + 0.5);
-    }
 
     tex.needsUpdate = true;
   }

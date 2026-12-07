@@ -112,6 +112,8 @@ interface RoomPlayer {
 
   lastStateAt: number;
   lastShootAt: number;
+  ammoInMag: number;
+  reloadingUntil: number;
   lastMeleeAt: number;
   lastDogBiteAt: number;
   lastPvpHitAt: number;
@@ -215,7 +217,9 @@ const GUARD_KILL_BASE_REWARD = 80;
 const GUARD_MELEE_STUN_SEC = 3.5;
 const TICK_MS = 50; // 20Hz authoritative physics/AI tick
 const BOT_BROADCAST_SEC = 0.08; // 12.5Hz bot + tactical sync packet
-const MATCH_DURATION_SEC = 600; // 10-minute match!
+const MATCH_DURATION_SEC = 420; // 7-minute match!
+const GUARD_MAG_CAPACITY = 30; // 30 rounds per magazine (infinite reserve ammo!)
+const GUARD_RELOAD_MS = 3000; // 3.0s reload (auto when empty or manual [R])
 const MATCH_SUMMARY_SEC = 12; // 12s MVP celebration before next match
 const FIRST_EVENT_DELAY_SEC = 75; // First map event at 1m15s
 const NEXT_EVENT_INTERVAL_SEC = 135; // Dynamic event every ~2m15s (3-4 events per 10-min match)
@@ -1005,9 +1009,11 @@ export class GameRoom {
       p.state.equippedWeapon = 'none';
       p.state.isStunned = false;
       p.state.isHarvesting = false;
-      p.state.flashlightRange = p.role === 'guard' ? 76 : 36;
-      p.state.flashlightHalfAngle = ((p.role === 'guard' ? 32 : 22) * Math.PI) / 180;
+      p.state.flashlightRange = 76;
+      p.state.flashlightHalfAngle = (32 * Math.PI) / 180;
 
+      p.ammoInMag = GUARD_MAG_CAPACITY;
+      p.reloadingUntil = 0;
       p.stunnedUntil = 0;
       p.rootedUntil = 0;
       p.dogStunnedUntil = 0;
@@ -1651,8 +1657,8 @@ export class GameRoom {
 
     this.kickDuplicateUser(auth.userId, socket.id);
 
-    const initialRange = role === 'guard' ? 76 : 36;
-    const initialHalfDeg = role === 'guard' ? 32 : 22;
+    const initialRange = 76;
+    const initialHalfDeg = 32;
     const now = Date.now();
     this.lastActiveAt = now;
 
@@ -1695,6 +1701,8 @@ export class GameRoom {
       dogState: initialDog,
       lastStateAt: now,
       lastShootAt: 0,
+      ammoInMag: GUARD_MAG_CAPACITY,
+      reloadingUntil: 0,
       lastMeleeAt: 0,
       lastDogBiteAt: 0,
       lastPvpHitAt: 0,
@@ -1976,6 +1984,19 @@ export class GameRoom {
     this.markCropHarvested(cropId, socket.id, p.username, socket);
   }
 
+  public handleCombatReload(socketId: string): void {
+    const p = this.players.get(socketId);
+    if (!p || p.role !== 'guard') return;
+    const now = Date.now();
+    if (p.reloadingUntil > 0 && now < p.reloadingUntil) return;
+    if (p.reloadingUntil > 0 && now >= p.reloadingUntil) {
+      p.ammoInMag = GUARD_MAG_CAPACITY;
+      p.reloadingUntil = 0;
+    }
+    if (p.ammoInMag >= GUARD_MAG_CAPACITY) return;
+    p.reloadingUntil = now + GUARD_RELOAD_MS;
+  }
+
   public handleCombatShoot(
     socket: Socket,
     payload:
@@ -1997,9 +2018,25 @@ export class GameRoom {
     const now = Date.now();
     if (now < p.stunnedUntil) return;
 
+    // Enforce Guard 30-round magazine & 3.0s reload (auto-reload at 0 or manual [R]!)
+    if (p.reloadingUntil > 0) {
+      if (now < p.reloadingUntil - 120) return;
+      p.ammoInMag = GUARD_MAG_CAPACITY;
+      p.reloadingUntil = 0;
+    }
+    if (p.ammoInMag <= 0) {
+      p.reloadingUntil = now + GUARD_RELOAD_MS;
+      return;
+    }
+
     const gunStats = getGuardGunStats(p.guardProfile.upgrades.gunLevel);
     if (now - p.lastShootAt < Math.max(80, gunStats.cooldownMs - 25)) return;
     p.lastShootAt = now;
+
+    p.ammoInMag = Math.max(0, p.ammoInMag - 1);
+    if (p.ammoInMag <= 0) {
+      p.reloadingUntil = now + GUARD_RELOAD_MS;
+    }
 
     // Sanity-clamp bullet origin close to Guard's authoritative position (allows sprinting + RTT!)
     const rawOx = finiteOr(payload.origin.x, p.state.x);

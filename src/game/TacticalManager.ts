@@ -510,13 +510,14 @@ export class TacticalManager {
     const rig = ProceduralAssets.createPlayerModel();
     const nametag = this.createTextSprite(
       c.ownerName,
-      'rgba(38, 26, 10, 0.88)',
-      '#fbbf24',
+      'rgba(30, 20, 12, 0.78)',
+      'rgba(251, 191, 36, 0.68)',
       '#fde68a',
-      2.1,
-      0.48
+      1.08,
+      0.26
     );
-    nametag.position.set(0, 2.48, 0);
+    (nametag.material as THREE.SpriteMaterial).opacity = 0.78;
+    nametag.position.set(0, 2.15, 0);
     rig.group.add(nametag);
 
     const beamMat = new THREE.MeshBasicMaterial({

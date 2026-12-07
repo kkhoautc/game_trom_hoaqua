@@ -124,7 +124,7 @@ export class MatchSummaryModal {
             ⏱️ Ván mới bắt đầu sau ${this.countdownSec}s...
           </div>
           <div class="mt-1 text-[11px] font-semibold text-amber-200/85">
-            🔄 Ván mới (10 phút): Toàn bộ tiền & trang bị sẽ được đặt lại về $0 cho công bằng!
+            🔄 Ván mới (7 phút): Toàn bộ tiền & trang bị sẽ được đặt lại về $0 cho công bằng!
           </div>
         </div>
 

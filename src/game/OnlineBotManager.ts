@@ -165,7 +165,7 @@ export class OnlineBotManager {
   ): { sprite: THREE.Sprite; canvas: HTMLCanvasElement; tex: THREE.CanvasTexture } {
     const canvas = document.createElement('canvas');
     canvas.width = 256;
-    canvas.height = 92;
+    canvas.height = 56;
     const tex = new THREE.CanvasTexture(canvas);
     tex.colorSpace = THREE.SRGBColorSpace;
     this.paintThiefNametag(canvas, tex, label, hp, maxHp);
@@ -173,12 +173,14 @@ export class OnlineBotManager {
     const mat = new THREE.SpriteMaterial({
       map: tex,
       transparent: true,
+      opacity: 0.78,
       depthTest: true,
       fog: true,
     });
     const sprite = new THREE.Sprite(mat);
-    sprite.scale.set(2.25, 0.8, 1);
-    sprite.position.set(0, 2.58, 0);
+    // Half-size stealth nametag (1/2 scale, NO HP bar!) so Thieves are much harder to spot
+    sprite.scale.set(1.08, 0.25, 1);
+    sprite.position.set(0, 2.15, 0);
     return { sprite, canvas, tex };
   }
 
@@ -186,22 +188,18 @@ export class OnlineBotManager {
     canvas: HTMLCanvasElement,
     tex: THREE.CanvasTexture,
     label: string,
-    hp: number,
-    maxHp: number
+    _hp: number,
+    _maxHp: number
   ): void {
     const ctx = canvas.getContext('2d')!;
-    const safeMax = Math.max(1, Math.round(maxHp));
-    const safeHp = Math.max(0, Math.min(safeMax, Math.round(hp)));
-    const ratio = safeHp / safeMax;
-
     ctx.clearRect(0, 0, canvas.width, canvas.height);
 
-    // Name pill
-    ctx.fillStyle = 'rgba(38, 22, 12, 0.90)';
-    ctx.strokeStyle = ratio <= 0.35 ? '#fb7185' : '#fbbf24';
-    ctx.lineWidth = 2.8;
+    // Compact stealth name pill (no HP bar shown above Thief!)
+    ctx.fillStyle = 'rgba(30, 20, 12, 0.76)';
+    ctx.strokeStyle = 'rgba(251, 191, 36, 0.65)';
+    ctx.lineWidth = 2.4;
     ctx.beginPath();
-    ctx.roundRect(10, 6, 236, 42, 12);
+    ctx.roundRect(12, 8, 232, 40, 12);
     ctx.fill();
     ctx.stroke();
 
@@ -209,33 +207,7 @@ export class OnlineBotManager {
     ctx.font = 'bold 20px system-ui, -apple-system, Segoe UI, sans-serif';
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
-    ctx.fillText(label.slice(0, 18), canvas.width / 2, 27);
-
-    // Vivid live HP Bar right beneath name so Guards immediately see every point of HP drop!
-    const bx = 22;
-    const by = 56;
-    const bw = 212;
-    const bh = 24;
-    ctx.fillStyle = 'rgba(10, 12, 20, 0.92)';
-    ctx.strokeStyle = 'rgba(255, 255, 255, 0.45)';
-    ctx.lineWidth = 2;
-    ctx.beginPath();
-    ctx.roundRect(bx, by, bw, bh, 8);
-    ctx.fill();
-    ctx.stroke();
-
-    if (ratio > 0) {
-      ctx.fillStyle = ratio > 0.6 ? '#22c55e' : ratio > 0.3 ? '#f59e0b' : '#ef4444';
-      ctx.beginPath();
-      ctx.roundRect(bx + 2, by + 2, Math.max(6, (bw - 4) * ratio), bh - 4, 6);
-      ctx.fill();
-    }
-
-    ctx.fillStyle = '#ffffff';
-    ctx.font = 'bold 14px ui-monospace, SFMono-Regular, monospace';
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'middle';
-    ctx.fillText(`${safeHp} / ${safeMax} HP`, canvas.width / 2, by + bh / 2 + 0.5);
+    ctx.fillText(label.slice(0, 18), canvas.width / 2, 29);
 
     tex.needsUpdate = true;
   }

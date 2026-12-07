@@ -32,7 +32,7 @@ import { PauseMenuModal } from './ui/PauseMenuModal';
 import { ShopModal } from './ui/ShopModal';
 import { TouchControls } from './ui/TouchControls';
 
-const MATCH_DURATION_SEC = 600; // 10 minutes per match (money & items reset each new match!)
+const MATCH_DURATION_SEC = 420; // 7 minutes per match (money & items reset each new match!)
 
 const OFFLINE_EMOTE_TEXT: Record<EmotePresetId, { text: string; danceSec: number }> = {
   mercy: { text: '😱 Tha em anh ơi!!', danceSec: 0 },
@@ -359,6 +359,10 @@ function bootstrap(): void {
       onTriggerAttack: () => {
         if (!gameStarted || shopModal.isOpen()) return;
         player.triggerPrimaryAction();
+      },
+      onGuardReload: () => {
+        if (!gameStarted || shopModal.isOpen()) return;
+        player.triggerGuardReload(true);
       },
       onSwitchRole: () => {
         exitMatchToLobby();
@@ -778,6 +782,15 @@ function bootstrap(): void {
           socketClient.emitShoot(origin, dir, speed, aimHit);
         }
       },
+      onGuardReloadStart: () => {
+        audio.playReloadStart();
+        if (isOnlineConnected) {
+          socketClient.emitReload();
+        }
+      },
+      onGuardReloadComplete: () => {
+        audio.playReloadComplete();
+      },
       onPointerLockChange: (locked, byBrowserEscape) => {
         if (!gameStarted) return;
         if (
@@ -1106,9 +1119,7 @@ function bootstrap(): void {
         hud.updateGuardProfile(hit.guardProfile);
         shopModal.updateGuardProfile(hit.guardProfile);
 
-        // Immediately shrink the target's 3D HP bar & pop a floating damage number over their head!
-        onlineBotManager.applyImmediateThiefHp(hit.victimSocketId, hit.remainingHp);
-        remotePlayerManager.applyImmediateThiefHp(hit.victimSocketId, hit.remainingHp);
+        // Pop a crisp floating damage number over the hit Thief (no Thief HP bar revealed!)
         const victimPos =
           remotePlayerManager.getPlayerPosition(hit.victimSocketId) ??
           onlineBotManager.getThiefWorldPosition(hit.victimSocketId);
@@ -1122,7 +1133,7 @@ function bootstrap(): void {
           );
         }
 
-        hud.triggerHitmarker(isHeadshot, hit.appliedDamage, hit.remainingHp);
+        hud.triggerHitmarker(isHeadshot, hit.appliedDamage);
         audio.playHitmarker(isHeadshot);
         if (hit.killed) {
           audio.playCashRegister();
@@ -1395,7 +1406,7 @@ function bootstrap(): void {
       pauseMenuModal.setSessionLabel('🎮 Chế độ Offline');
       player.setInputEnabled(true);
       hud.pushToast(
-        '🎮 Ván Offline 10 phút (10 Bảo vệ Bò + 4 Sói / 5 Trộm)! Bấm [Ctrl] ghim/thoát chuột, [T] mở vòng Emoji.',
+        '🎮 Ván Offline 7 phút (10 Bảo vệ Bò + 4 Sói / 5 Trộm)! Đèn MAX 76m — Bấm [Ctrl] ghim chuột, [T] vòng Emoji.',
         'info'
       );
     },
@@ -1821,7 +1832,7 @@ function bootstrap(): void {
               durationSec: MATCH_DURATION_SEC,
             };
             hud.pushToast(
-              `🏁 VÁN ĐẤU #${nextMatchNum} (10 PHÚT) ĐÃ BẮT ĐẦU — Tiền & trang bị đã đặt lại về $0!`,
+              `🏁 VÁN ĐẤU #${nextMatchNum} (7 PHÚT) ĐÃ BẮT ĐẦU — Tiền & trang bị đã đặt lại về $0!`,
               'info'
             );
           }

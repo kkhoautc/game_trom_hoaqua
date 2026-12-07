@@ -49,6 +49,7 @@ export interface HUDCallbacks {
   onStartGame?: () => void;
   onEquipWeapon?: (weapon: 'knife' | 'stick') => void;
   onTriggerAttack?: () => void;
+  onGuardReload?: () => void;
   onSwitchRole?: () => void;
   onShareRoom?: () => void;
   onUpgradeGuest?: () => void;
@@ -188,7 +189,13 @@ export class HUD {
   private readonly attackBtnEl: HTMLButtonElement;
   private readonly guardShootBtnEl: HTMLButtonElement;
   private readonly guardShootLabelEl: HTMLElement;
+  private readonly guardAmmoPillEl: HTMLElement;
+  private readonly guardAmmoTextEl: HTMLElement;
+  private readonly guardReloadBtnEl: HTMLButtonElement;
   private readonly guardShopBtnEl: HTMLButtonElement;
+  private readonly reloadBoxEl: HTMLElement;
+  private readonly reloadTextEl: HTMLElement;
+  private readonly reloadBarEl: HTMLElement;
 
   private readonly hpBarEl: HTMLElement;
   private readonly hpTextEl: HTMLElement;
@@ -408,7 +415,13 @@ export class HUD {
     this.attackBtnEl = document.getElementById('hud-attack-btn') as HTMLButtonElement;
     this.guardShootBtnEl = document.getElementById('hud-guard-shoot-btn') as HTMLButtonElement;
     this.guardShootLabelEl = document.getElementById('hud-guard-shoot-label')!;
+    this.guardAmmoPillEl = document.getElementById('hud-guard-ammo-pill')!;
+    this.guardAmmoTextEl = document.getElementById('hud-guard-ammo-text')!;
+    this.guardReloadBtnEl = document.getElementById('hud-guard-reload-btn') as HTMLButtonElement;
     this.guardShopBtnEl = document.getElementById('hud-guard-shop-btn') as HTMLButtonElement;
+    this.reloadBoxEl = document.getElementById('hud-reload-box')!;
+    this.reloadTextEl = document.getElementById('hud-reload-text')!;
+    this.reloadBarEl = document.getElementById('hud-reload-bar')!;
 
     this.slotKnifeBtnEl.addEventListener('click', (e) => {
       e.stopPropagation();
@@ -425,6 +438,10 @@ export class HUD {
     this.guardShootBtnEl.addEventListener('click', (e) => {
       e.stopPropagation();
       this.callbacks.onTriggerAttack?.();
+    });
+    this.guardReloadBtnEl.addEventListener('click', (e) => {
+      e.stopPropagation();
+      this.callbacks.onGuardReload?.();
     });
     this.guardShopBtnEl.addEventListener('click', (e) => {
       e.stopPropagation();
@@ -552,6 +569,7 @@ export class HUD {
           <span><kbd class="px-1.5 py-0.5 rounded bg-white/15 text-sky-300 font-semibold">Space</kbd> Nhảy</span>
           <span><kbd class="px-1.5 py-0.5 rounded bg-white/15 text-cyan-200 font-semibold">F</kbd> Đèn 76m</span>
           <span><kbd class="px-1.5 py-0.5 rounded bg-white/15 text-rose-300 font-semibold">Giữ Click/Q</kbd> Sấy FPS</span>
+          <span><kbd class="px-1.5 py-0.5 rounded bg-white/15 text-amber-300 font-semibold">R</kbd> Nạp đạn (3s)</span>
           <span><kbd class="px-1.5 py-0.5 rounded bg-white/15 text-cyan-300 font-semibold">Chuột phải</kbd> Ngắm</span>
           <span><kbd class="px-1.5 py-0.5 rounded bg-white/15 text-sky-200 font-semibold">Cuộn</kbd> Góc nhìn 1/3</span>
           <span><kbd class="px-1.5 py-0.5 rounded bg-white/15 text-amber-200 font-semibold">B</kbd> Shop</span>
@@ -598,7 +616,7 @@ export class HUD {
     this.crosshairKick = Math.min(1, this.crosshairKick + 0.55);
   }
 
-  public triggerHitmarker(isHeadshot: boolean, damage: number, remainingHp?: number): void {
+  public triggerHitmarker(isHeadshot: boolean, damage: number): void {
     this.hitmarkerIsHeadshot = isHeadshot;
     this.hitmarkerTimer = isHeadshot ? 0.42 : 0.24;
     this.hitmarkerEl.style.opacity = '1';
@@ -609,10 +627,9 @@ export class HUD {
     this.hitmarkerEl.style.transform = isHeadshot
       ? 'translate(-50%, -50%) scale(1.28)'
       : 'translate(-50%, -50%) scale(1.0)';
-    const remTag = remainingHp !== undefined ? ` (Còn ${Math.max(0, Math.round(remainingHp))} HP)` : '';
     this.hitmarkerLabelEl.textContent = isHeadshot
-      ? `💀 HEADSHOT -${damage}${remTag}`
-      : `-${damage} HP${remTag}`;
+      ? `💀 HEADSHOT -${damage}`
+      : `-${damage} HP`;
     this.hitmarkerLabelEl.className = isHeadshot
       ? 'fixed top-[calc(50%+24px)] left-1/2 -translate-x-1/2 text-xs font-black tracking-wider text-amber-300 drop-shadow-[0_2px_6px_rgba(220,38,38,0.95)] whitespace-nowrap pointer-events-none'
       : 'fixed top-[calc(50%+22px)] left-1/2 -translate-x-1/2 text-[11px] font-extrabold font-mono text-white/95 drop-shadow-[0_1px_4px_rgba(0,0,0,0.95)] whitespace-nowrap pointer-events-none';
@@ -799,7 +816,7 @@ export class HUD {
           id="hud-roster-pill"
           class="bg-[#12101f]/88 border border-white/15 rounded-full px-3 py-1 shadow-xl flex items-center gap-2 text-[10px] sm:text-[11px] font-bold tracking-wide whitespace-nowrap"
         >
-          <span id="hud-match-timer" class="font-mono text-emerald-300 font-black">⏱️ 10:00</span>
+          <span id="hud-match-timer" class="font-mono text-emerald-300 font-black">⏱️ 07:00</span>
           <span class="text-white/25">|</span>
           <span id="hud-roster-guard" class="text-sky-300">👮 Bảo vệ: 10 (0 Người / 10 Bot)</span>
           <span class="text-white/25 hidden sm:inline">|</span>
@@ -931,7 +948,7 @@ export class HUD {
               id="hud-flashlight-badge"
               class="w-full flex items-center justify-center gap-1 py-0.5 sm:py-1 px-1.5 sm:px-2 rounded-lg bg-amber-400/20 border border-amber-300/40 text-[10px] sm:text-[11px] font-sans font-bold text-amber-200 whitespace-nowrap"
             >
-              🔦 Đèn [F]: BẬT 36m
+              🔦 Đèn [F]: BẬT 76m
             </div>
             <button
               type="button"
@@ -1018,6 +1035,17 @@ export class HUD {
         </svg>
       </div>
       <div id="hud-hitmarker-label" class="pointer-events-none fixed top-[calc(50%+24px)] left-1/2 -translate-x-1/2 opacity-0"></div>
+
+      <!-- Center Guard FPS 3.0s Reload Progress Bar (right beneath crosshair!) -->
+      <div
+        id="hud-reload-box"
+        class="hidden pointer-events-none fixed top-[calc(50%+44px)] left-1/2 -translate-x-1/2 bg-[#0d1424]/92 border border-amber-400/65 rounded-xl px-3.5 py-1.5 shadow-[0_0_20px_rgba(0,0,0,0.75)] min-w-[168px] text-center"
+      >
+        <div id="hud-reload-text" class="text-[11px] font-extrabold tracking-wide text-amber-200 font-mono">🔄 NẠP ĐẠN... 3.0s</div>
+        <div class="w-full h-1.5 rounded-full bg-white/15 overflow-hidden mt-1">
+          <div id="hud-reload-bar" class="h-full rounded-full bg-gradient-to-r from-amber-400 to-cyan-300" style="width: 0%"></div>
+        </div>
+      </div>
 
       <!-- Bottom-Center: Buyer Prompt / Harvest Prompt + HP & Stamina + Controls -->
       <div class="fixed bottom-3 sm:bottom-4 left-1/2 -translate-x-1/2 flex flex-col items-center gap-1.5 sm:gap-2 w-[calc(100%-290px)] min-w-[180px] sm:w-full max-w-2xl px-1 sm:px-4">
@@ -1154,6 +1182,23 @@ export class HUD {
           >
             <span id="hud-guard-shoot-label">🔫 Bắn Súng</span>
             <kbd class="px-1.5 py-0.5 rounded bg-black/40 text-sky-200 font-mono text-[10px]">Q / Click</kbd>
+          </button>
+          <div
+            id="hud-guard-ammo-pill"
+            class="hidden flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-black/45 border border-cyan-400/45 font-mono text-xs font-black text-cyan-200"
+            title="Băng đạn 30 viên / Đạn dự trữ vô hạn (∞)"
+          >
+            <span>🔫</span>
+            <span id="hud-guard-ammo-text">30 / ∞</span>
+          </div>
+          <button
+            type="button"
+            id="hud-guard-reload-btn"
+            class="hidden flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-amber-400/18 hover:bg-amber-400/32 border border-amber-300/45 text-amber-100 text-xs font-extrabold cursor-pointer transition"
+            title="Nạp đạn thủ công (3.0s) — Phím R"
+          >
+            <span>🔄 Nạp</span>
+            <kbd class="px-1 py-0.5 rounded bg-black/40 text-amber-200 font-mono text-[10px]">R</kbd>
           </button>
           <button
             type="button"
@@ -1546,21 +1591,49 @@ export class HUD {
       }
     }
 
-    // 7. Weapon / Guard Gun Action Hotbar
+    // 7. Weapon / Guard Gun Action Hotbar + 30/∞ Magazine & 3.0s Reload Bar
     if (isGuard) {
       this.weaponBarEl.classList.toggle('hidden', shopOpen);
       this.slotKnifeBtnEl.classList.add('hidden');
       this.slotStickBtnEl.classList.add('hidden');
       this.attackBtnEl.classList.add('hidden');
       this.guardShootBtnEl.classList.remove('hidden');
+      this.guardAmmoPillEl.classList.remove('hidden');
+      this.guardReloadBtnEl.classList.remove('hidden');
       this.guardShopBtnEl.classList.remove('hidden');
 
-      const reloading = telemetry.gunCooldownRatio > 0.01;
+      const reloading = telemetry.isReloading;
       const stunned = telemetry.stunRemaining > 0.05;
+      const ammo = telemetry.ammoInMag;
+      const lowAmmo = ammo <= 7;
+
+      this.guardAmmoTextEl.textContent = reloading ? 'NẠP... / ∞' : `${ammo} / ∞`;
+      this.guardAmmoPillEl.className = reloading
+        ? 'flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-amber-500/20 border border-amber-400/60 font-mono text-xs font-black text-amber-200 animate-pulse'
+        : lowAmmo
+          ? 'flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-rose-500/25 border border-rose-400/65 font-mono text-xs font-black text-rose-200'
+          : 'flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-black/45 border border-cyan-400/45 font-mono text-xs font-black text-cyan-200';
+
+      this.guardReloadBtnEl.disabled = reloading || ammo >= telemetry.magCapacity;
+      this.guardReloadBtnEl.style.opacity =
+        reloading || ammo >= telemetry.magCapacity ? '0.45' : '1';
+
+      if (reloading && !shopOpen) {
+        const pct = Math.min(
+          100,
+          Math.max(0, (1 - telemetry.reloadRemaining / Math.max(0.1, telemetry.reloadDuration)) * 100)
+        );
+        this.reloadBoxEl.classList.remove('hidden');
+        this.reloadTextEl.textContent = `🔄 NẠP ĐẠN... ${telemetry.reloadRemaining.toFixed(1)}s`;
+        this.reloadBarEl.style.width = `${pct.toFixed(1)}%`;
+      } else {
+        this.reloadBoxEl.classList.add('hidden');
+      }
+
       this.guardShootLabelEl.textContent = stunned
         ? `💫 Choáng (${telemetry.stunRemaining.toFixed(1)}s)`
         : reloading
-          ? `⏳ Nạp đạn (${Math.round((1 - telemetry.gunCooldownRatio) * 100)}%)`
+          ? `🔄 Nạp đạn (${telemetry.reloadRemaining.toFixed(1)}s)`
           : '🔫 Bắn Súng';
       this.guardShootBtnEl.className = stunned
         ? 'flex items-center gap-2 px-4 py-1.5 rounded-xl bg-amber-500/20 border border-amber-400/50 text-amber-200 text-xs font-bold cursor-not-allowed transition'
@@ -1569,7 +1642,10 @@ export class HUD {
           : 'flex items-center gap-2 px-4 py-1.5 rounded-xl bg-sky-500/30 hover:bg-sky-500/45 border border-sky-300/65 text-sky-100 text-xs font-extrabold cursor-pointer transition shadow-[0_0_16px_rgba(56,189,248,0.32)]';
     } else {
       this.guardShootBtnEl.classList.add('hidden');
+      this.guardAmmoPillEl.classList.add('hidden');
+      this.guardReloadBtnEl.classList.add('hidden');
       this.guardShopBtnEl.classList.add('hidden');
+      this.reloadBoxEl.classList.add('hidden');
       const hasAnyWeapon = state.tools.hasKnife || state.tools.hasStick;
       if (!hasAnyWeapon || shopOpen) {
         this.weaponBarEl.classList.add('hidden');
