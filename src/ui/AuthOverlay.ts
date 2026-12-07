@@ -40,10 +40,12 @@ export interface GuestUpgradeSuccess {
 export interface AuthOverlayCallbacks {
   onSelectOnlineRole: (session: OnlineSessionSelection) => void;
   onPlayOffline: (characterModel: string) => void;
+  onAuthenticated?: (user: AuthUser) => void;
   onGuestUpgraded?: (data: GuestUpgradeSuccess) => void;
   onCloseUpgradeInMatch?: () => void;
   onOpenLeaderboard?: () => void;
   onOpenDonate?: () => void;
+  onOpenGuide?: () => void;
   onCancelMatchmaking?: () => void;
 }
 
@@ -235,6 +237,7 @@ export class AuthOverlay {
         this.user = me.user;
         this.profiles = me.profiles;
         this.view = 'role_select';
+        this.callbacks.onAuthenticated?.(me.user);
       } catch {
         this.view = this.user && this.profiles ? 'role_select' : 'auth';
       }
@@ -298,6 +301,7 @@ export class AuthOverlay {
         this.user = me.user;
         this.profiles = me.profiles;
         this.view = 'role_select';
+        this.callbacks.onAuthenticated?.(me.user);
       } catch {
         this.api.clearToken();
         this.user = null;
@@ -399,15 +403,15 @@ export class AuthOverlay {
                 <button
                   type="button"
                   data-select-char="${this.escapeHtml(entry.fileName)}"
-                  class="text-left px-2.5 py-2 rounded-xl border transition cursor-pointer truncate ${
+                  class="min-h-[44px] w-full min-w-0 flex flex-col justify-center text-left px-2.5 py-1.5 rounded-xl border transition cursor-pointer overflow-hidden ${
                     selected
                       ? 'bg-amber-400/20 border-amber-300 text-amber-100 font-extrabold shadow-[0_0_14px_rgba(251,191,36,0.3)]'
                       : 'bg-white/5 hover:bg-white/12 border-white/10 text-white/80 font-semibold'
                   }"
-                  title="${this.escapeHtml(entry.fileName)}"
+                  title="${this.escapeHtml(entry.displayName)} (${this.escapeHtml(entry.fileName)})"
                 >
-                  <div class="text-[11px] truncate">${this.escapeHtml(entry.displayName)}</div>
-                  <div class="text-[9px] text-white/45 font-mono truncate">${this.escapeHtml(entry.fileName)}</div>
+                  <div class="text-[11px] leading-tight truncate w-full">${this.escapeHtml(entry.displayName)}</div>
+                  <div class="text-[9px] leading-tight text-white/45 font-mono truncate w-full mt-0.5">${this.escapeHtml(entry.fileName)}</div>
                 </button>
               `;
             })
@@ -484,15 +488,19 @@ export class AuthOverlay {
           </div>
 
           <!-- Right: Filter Pills + Scrollable Grid of GLTF Models -->
-          <div class="md:col-span-8 flex flex-col">
-            <div class="flex flex-wrap gap-1.5 mb-2">
+          <div class="md:col-span-8 flex flex-col min-w-0">
+            <div class="flex flex-wrap gap-1.5 mb-2 shrink-0">
               ${catButtonsHtml}
             </div>
             <div
-              id="char-grid-list"
-              class="touch-scroll-y grid grid-cols-2 sm:grid-cols-3 gap-1.5 overflow-y-auto pr-1 ${compact ? 'max-h-[175px] sm:max-h-[205px]' : 'max-h-[220px] sm:max-h-[245px]'}"
+              class="touch-scroll-y overflow-y-auto pr-1 ${compact ? 'max-h-[185px] sm:max-h-[212px]' : 'max-h-[225px] sm:max-h-[250px]'}"
             >
-              ${cardsHtml}
+              <div
+                id="char-grid-list"
+                class="grid grid-cols-2 sm:grid-cols-3 gap-1.5 auto-rows-max content-start"
+              >
+                ${cardsHtml}
+              </div>
             </div>
           </div>
         </div>
@@ -1104,6 +1112,14 @@ export class AuthOverlay {
             }
             <button
               type="button"
+              id="role-guide-btn"
+              class="px-3 py-1.5 rounded-xl bg-emerald-500/18 hover:bg-emerald-500/32 border border-emerald-400/45 text-xs font-extrabold text-emerald-200 cursor-pointer transition"
+              title="Xem hướng dẫn cách chơi & phím tắt"
+            >
+              📖 Hướng dẫn
+            </button>
+            <button
+              type="button"
               id="role-donate-btn"
               class="px-3 py-1.5 rounded-xl bg-pink-500/22 hover:bg-pink-500/36 border border-pink-400/55 text-xs font-extrabold text-pink-100 cursor-pointer transition"
               title="Ủng hộ tác giả qua VietQR MB Bank"
@@ -1170,7 +1186,7 @@ export class AuthOverlay {
                 <span class="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-amber-400/20 border border-amber-300/40 text-[10px] font-extrabold uppercase text-amber-200">
                   🌽 Lén Lút & Hái Trộm
                 </span>
-                <span class="font-mono font-bold text-[11px] text-amber-200">⏱️ Trận 10p • Khởi đầu $0</span>
+                <span class="font-mono font-bold text-[11px] text-amber-200">⏱️ Trận 7p • Khởi đầu $0</span>
               </div>
               <h3 class="text-base sm:text-lg font-black text-amber-100 mt-1.5">PHE ĂN TRỘM</h3>
               <div class="mt-2 rounded-xl bg-black/45 border border-white/10 p-2 flex flex-wrap items-center justify-between gap-2 text-[11px]">
@@ -1194,7 +1210,7 @@ export class AuthOverlay {
                 <span class="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-sky-400/20 border border-sky-300/40 text-[10px] font-extrabold uppercase text-sky-200">
                   🔦 Tuần Tra & Truy Bắt
                 </span>
-                <span class="font-mono font-bold text-[11px] text-sky-200">⏱️ Trận 10p • Khởi đầu $0</span>
+                <span class="font-mono font-bold text-[11px] text-sky-200">⏱️ Trận 7p • Khởi đầu $0</span>
               </div>
               <h3 class="text-base sm:text-lg font-black text-sky-100 mt-1.5">PHE BẢO VỆ</h3>
               <div class="mt-2 rounded-xl bg-black/45 border border-white/10 p-2 flex flex-wrap items-center justify-between gap-2 text-[11px]">
@@ -1362,15 +1378,15 @@ export class AuthOverlay {
                 <button
                   type="button"
                   data-select-char="${this.escapeHtml(entry.fileName)}"
-                  class="text-left px-2.5 py-2 rounded-xl border transition cursor-pointer truncate ${
+                  class="min-h-[44px] w-full min-w-0 flex flex-col justify-center text-left px-2.5 py-1.5 rounded-xl border transition cursor-pointer overflow-hidden ${
                     selected
                       ? 'bg-amber-400/20 border-amber-300 text-amber-100 font-extrabold shadow-[0_0_14px_rgba(251,191,36,0.3)]'
                       : 'bg-white/5 hover:bg-white/12 border-white/10 text-white/80 font-semibold'
                   }"
-                  title="${this.escapeHtml(entry.fileName)}"
+                  title="${this.escapeHtml(entry.displayName)} (${this.escapeHtml(entry.fileName)})"
                 >
-                  <div class="text-[11px] truncate">${this.escapeHtml(entry.displayName)}</div>
-                  <div class="text-[9px] text-white/45 font-mono truncate">${this.escapeHtml(entry.fileName)}</div>
+                  <div class="text-[11px] leading-tight truncate w-full">${this.escapeHtml(entry.displayName)}</div>
+                  <div class="text-[9px] leading-tight text-white/45 font-mono truncate w-full mt-0.5">${this.escapeHtml(entry.fileName)}</div>
                 </button>
               `;
             })
@@ -1395,7 +1411,7 @@ export class AuthOverlay {
 
         this.overlay.querySelectorAll<HTMLButtonElement>('[data-select-char]').forEach((b) => {
           const active = b.dataset.selectChar === this.selectedCharacterFile;
-          b.className = `text-left px-2.5 py-2 rounded-xl border transition cursor-pointer truncate ${
+          b.className = `min-h-[44px] w-full min-w-0 flex flex-col justify-center text-left px-2.5 py-1.5 rounded-xl border transition cursor-pointer overflow-hidden ${
             active
               ? 'bg-amber-400/20 border-amber-300 text-amber-100 font-extrabold shadow-[0_0_14px_rgba(251,191,36,0.3)]'
               : 'bg-white/5 hover:bg-white/12 border-white/10 text-white/80 font-semibold'
@@ -1512,6 +1528,10 @@ export class AuthOverlay {
 
       document.getElementById('role-upgrade-guest-btn')?.addEventListener('click', () => {
         this.showUpgradeGuest(false);
+      });
+
+      document.getElementById('role-guide-btn')?.addEventListener('click', () => {
+        this.callbacks.onOpenGuide?.();
       });
 
       document.getElementById('role-donate-btn')?.addEventListener('click', () => {
@@ -1638,6 +1658,7 @@ export class AuthOverlay {
 
       this.view = 'role_select';
       void this.refreshPublicRooms();
+      this.callbacks.onAuthenticated?.(res.user);
     } catch (err) {
       this.errorMessage =
         err instanceof Error ? err.message : 'Không kết nối được server để chơi khách.';
@@ -1747,6 +1768,7 @@ export class AuthOverlay {
       this.dbReady = true;
       this.view = 'role_select';
       void this.refreshPublicRooms();
+      this.callbacks.onAuthenticated?.(res.user);
     } catch (err) {
       this.errorMessage = err instanceof Error ? err.message : 'Đăng nhập thất bại.';
     } finally {

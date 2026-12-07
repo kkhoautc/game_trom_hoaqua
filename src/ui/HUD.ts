@@ -93,7 +93,6 @@ export class HUD {
 
   private readonly startOverlayEl: HTMLElement;
   private readonly gameplayLayerEl: HTMLElement;
-  private readonly pauseMenuBtnEl: HTMLButtonElement;
   private readonly damageFlashEl: HTMLElement;
   private readonly bushVignetteEl: HTMLElement;
   private readonly bushBannerEl: HTMLElement;
@@ -109,7 +108,6 @@ export class HUD {
   private readonly roomCodeBadgeEl: HTMLElement;
   private readonly shareRoomBtnEl: HTMLButtonElement;
   private readonly upgradeGuestBtnEl: HTMLButtonElement;
-  private readonly touchToggleBtnEl: HTMLButtonElement;
 
   private readonly moneyTextEl: HTMLElement;
   private readonly bagHeaderLabelEl: HTMLElement;
@@ -142,7 +140,6 @@ export class HUD {
   private readonly gadgetBarEl: HTMLElement;
   private readonly emoteWheel: EmoteWheel;
   private readonly emoteToggleBtnEl: HTMLButtonElement;
-  private readonly leaderboardBtnEl: HTMLButtonElement;
   private readonly barkBadgeEl: HTMLElement;
   private readonly barkReasonTextEl: HTMLElement;
   private readonly shopBlockedBannerEl: HTMLElement;
@@ -163,14 +160,6 @@ export class HUD {
   private readonly minimapShopLegendEl: HTMLElement;
   private staticMinimapCanvas: HTMLCanvasElement | null = null;
   private readonly minimapMemory = new Map<string, MinimapSpottedEntry>();
-  private readonly muteBtnEl: HTMLButtonElement;
-  private readonly switchRoleBtnEl: HTMLButtonElement;
-  private readonly flashlightBadgeEl: HTMLElement;
-
-  private readonly statFpsEl: HTMLElement;
-  private readonly statCallsEl: HTMLElement;
-  private readonly statGuardsEl: HTMLElement;
-  private readonly statPosEl: HTMLElement;
 
   private readonly harvestBoxEl: HTMLElement;
   private readonly harvestTitleEl: HTMLElement;
@@ -218,7 +207,6 @@ export class HUD {
   private readonly deathBannerEl: HTMLElement;
   private readonly deathDetailEl: HTMLElement;
 
-  private sessionMode: 'offline' | 'online' = 'offline';
   private guardProfile: GuardProfile | null = null;
 
   private lastZoneId = '';
@@ -239,18 +227,13 @@ export class HUD {
   private worldMinZ = -78;
   private worldMaxZ = 78;
 
-  constructor(root: HTMLElement, callbacks: HUDCallbacks = {}, initialMuted = false) {
+  constructor(root: HTMLElement, callbacks: HUDCallbacks = {}, _initialMuted = false) {
     this.root = root;
     this.callbacks = callbacks;
     this.root.innerHTML = this.buildTemplate();
 
     this.startOverlayEl = document.getElementById('start-screen-overlay')!;
     this.gameplayLayerEl = document.getElementById('hud-gameplay-layer')!;
-    this.pauseMenuBtnEl = document.getElementById('hud-pause-menu-btn') as HTMLButtonElement;
-    this.pauseMenuBtnEl.addEventListener('click', (e) => {
-      e.stopPropagation();
-      this.callbacks.onOpenPauseMenu?.();
-    });
     const startBtn = document.getElementById('btn-start-game') as HTMLButtonElement;
     startBtn.addEventListener('click', (e) => {
       e.stopPropagation();
@@ -273,7 +256,6 @@ export class HUD {
     this.roomCodeBadgeEl = document.getElementById('hud-room-code-badge')!;
     this.shareRoomBtnEl = document.getElementById('hud-share-room-btn') as HTMLButtonElement;
     this.upgradeGuestBtnEl = document.getElementById('hud-upgrade-guest-btn') as HTMLButtonElement;
-    this.touchToggleBtnEl = document.getElementById('hud-touch-toggle-btn') as HTMLButtonElement;
 
     this.shareRoomBtnEl.addEventListener('click', (e) => {
       e.stopPropagation();
@@ -282,13 +264,6 @@ export class HUD {
     this.upgradeGuestBtnEl.addEventListener('click', (e) => {
       e.stopPropagation();
       this.callbacks.onUpgradeGuest?.();
-    });
-    this.touchToggleBtnEl.addEventListener('click', (e) => {
-      e.stopPropagation();
-      if (this.callbacks.onToggleTouchControls) {
-        const active = this.callbacks.onToggleTouchControls();
-        this.setTouchToggleVisual(active);
-      }
     });
 
     this.moneyTextEl = document.getElementById('hud-money')!;
@@ -321,7 +296,6 @@ export class HUD {
     this.goldenClaimBtnEl = document.getElementById('hud-golden-claim-btn') as HTMLButtonElement;
     this.gadgetBarEl = document.getElementById('hud-gadget-bar')!;
     this.emoteToggleBtnEl = document.getElementById('hud-emote-toggle-btn') as HTMLButtonElement;
-    this.leaderboardBtnEl = document.getElementById('hud-leaderboard-btn') as HTMLButtonElement;
     this.barkBadgeEl = document.getElementById('hud-bark-badge')!;
 
     this.emoteWheel = new EmoteWheel(this.root, {
@@ -336,10 +310,6 @@ export class HUD {
     this.goldenClaimBtnEl.addEventListener('click', (e) => {
       e.stopPropagation();
       this.callbacks.onClaimGoldenDurian?.();
-    });
-    this.leaderboardBtnEl.addEventListener('click', (e) => {
-      e.stopPropagation();
-      this.callbacks.onOpenLeaderboard?.();
     });
     this.emoteToggleBtnEl.addEventListener('click', (e) => {
       e.stopPropagation();
@@ -372,27 +342,6 @@ export class HUD {
     this.minimapCanvas.width = this.mapSize;
     this.minimapCanvas.height = this.mapSize;
     this.minimapCtx = this.minimapCanvas.getContext('2d')!;
-
-    this.muteBtnEl = document.getElementById('hud-mute-btn') as HTMLButtonElement;
-    this.switchRoleBtnEl = document.getElementById('hud-switch-role-btn') as HTMLButtonElement;
-    this.flashlightBadgeEl = document.getElementById('hud-flashlight-badge')!;
-    this.setMutedVisual(initialMuted);
-    this.muteBtnEl.addEventListener('click', (e) => {
-      e.stopPropagation();
-      if (this.callbacks.onToggleMute) {
-        const nowMuted = this.callbacks.onToggleMute();
-        this.setMutedVisual(nowMuted);
-      }
-    });
-    this.switchRoleBtnEl.addEventListener('click', (e) => {
-      e.stopPropagation();
-      this.callbacks.onSwitchRole?.();
-    });
-
-    this.statFpsEl = document.getElementById('hud-stat-fps')!;
-    this.statCallsEl = document.getElementById('hud-stat-calls')!;
-    this.statGuardsEl = document.getElementById('hud-stat-guards')!;
-    this.statPosEl = document.getElementById('hud-stat-pos')!;
 
     this.harvestBoxEl = document.getElementById('hud-harvest-box')!;
     this.harvestTitleEl = document.getElementById('hud-harvest-title')!;
@@ -506,11 +455,8 @@ export class HUD {
     return this.emoteWheel.toggle();
   }
 
-  public setTouchToggleVisual(active: boolean): void {
-    this.touchToggleBtnEl.textContent = active ? '📱 Cảm ứng: BẬT' : '📱 Cảm ứng: TẮT';
-    this.touchToggleBtnEl.className = active
-      ? 'pointer-events-auto w-full flex items-center justify-center gap-1 py-1 px-2 rounded-lg bg-emerald-500/22 hover:bg-emerald-500/35 border border-emerald-400/45 text-[10px] sm:text-[11px] font-sans font-bold text-emerald-200 cursor-pointer transition'
-      : 'pointer-events-auto w-full flex items-center justify-center gap-1 py-1 px-2 rounded-lg bg-white/8 hover:bg-white/18 border border-white/15 text-[10px] sm:text-[11px] font-sans font-semibold text-white/75 cursor-pointer transition';
+  public setTouchToggleVisual(_active: boolean): void {
+    // Top-right controls card removed during gameplay (available inside [ESC] Pause Menu)
   }
 
   public setSessionMode(
@@ -524,7 +470,6 @@ export class HUD {
       isGuest?: boolean;
     }
   ): void {
-    this.sessionMode = mode;
     if (guardProfile) {
       this.guardProfile = guardProfile;
     }
@@ -540,7 +485,6 @@ export class HUD {
       this.onlineBadgeEl.className = isGuard
         ? 'inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-sky-500/20 border border-sky-400/45 text-[10px] font-extrabold text-sky-200 w-fit'
         : 'inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-amber-500/20 border border-amber-400/45 text-[10px] font-extrabold text-amber-200 w-fit';
-      this.switchRoleBtnEl.classList.remove('hidden');
 
       if (sessionMeta?.roomCode) {
         this.roomBarEl.classList.remove('hidden');
@@ -555,7 +499,6 @@ export class HUD {
       this.onlineBadgeEl.classList.add('hidden');
       this.roomBarEl.classList.add('hidden');
       this.upgradeGuestBtnEl.classList.add('hidden');
-      this.switchRoleBtnEl.classList.add('hidden');
     }
 
     this.thiefInvSectionEl.classList.toggle('hidden', isGuard);
@@ -915,7 +858,7 @@ export class HUD {
         </div>
       </div>
 
-      <!-- Top-Right: Dynamic 4x4 Interwoven 2D Minimap + Compact Stats & Controls -->
+      <!-- Top-Right: Clean Dynamic 4x4 Interwoven 2D Minimap Only -->
       <div class="fixed top-2.5 right-2.5 sm:top-4 sm:right-4 flex flex-col items-end gap-1.5 sm:gap-2">
         <div class="relative bg-[#161224]/85 border border-white/20 rounded-2xl p-1.5 sm:p-2 shadow-2xl">
           <div class="relative rounded-xl overflow-hidden border border-white/10">
@@ -933,69 +876,10 @@ export class HUD {
             <span id="hud-minimap-shop-legend" class="text-fuchsia-300">★Shop</span>
           </div>
         </div>
-
-        <div class="w-[132px] sm:w-[194px] bg-[#161224]/80 border border-white/15 rounded-xl px-2 py-1.5 sm:px-3 sm:py-2 shadow-xl text-[10px] sm:text-[11px] font-mono">
-          <div class="flex items-center justify-between gap-2">
-            <span class="text-white/60">FPS <strong id="hud-stat-fps" class="text-emerald-400">60</strong></span>
-            <span class="text-white/55 hidden sm:inline">DC <strong id="hud-stat-calls" class="text-amber-300">0</strong></span>
-          </div>
-          <div class="flex items-center justify-between gap-2 mt-0.5 sm:mt-1">
-            <span id="hud-stat-guards" class="text-sky-300 truncate">6 Vàng · 4 Xanh</span>
-            <span id="hud-stat-pos" class="text-white/70 hidden sm:inline">0, 0</span>
-          </div>
-          <div class="mt-1.5 pt-1.5 border-t border-white/10 flex flex-col gap-1">
-            <div
-              id="hud-flashlight-badge"
-              class="w-full flex items-center justify-center gap-1 py-0.5 sm:py-1 px-1.5 sm:px-2 rounded-lg bg-amber-400/20 border border-amber-300/40 text-[10px] sm:text-[11px] font-sans font-bold text-amber-200 whitespace-nowrap"
-            >
-              🔦 Đèn [F]: BẬT 76m
-            </div>
-            <button
-              type="button"
-              id="hud-mute-btn"
-              class="pointer-events-auto w-full flex items-center justify-center gap-1 py-0.5 sm:py-1 px-2 rounded-lg bg-white/10 hover:bg-white/20 border border-white/15 text-[10px] sm:text-[11px] font-sans font-semibold text-white/90 cursor-pointer transition"
-              title="Bật / Tắt âm thanh (Phím M)"
-            >
-              🔊 Âm thanh [M]
-            </button>
-            <button
-              type="button"
-              id="hud-touch-toggle-btn"
-              class="pointer-events-auto w-full flex items-center justify-center gap-1 py-0.5 sm:py-1 px-2 rounded-lg bg-white/8 hover:bg-white/18 border border-white/15 text-[10px] sm:text-[11px] font-sans font-semibold text-white/75 cursor-pointer transition"
-              title="Bật / Tắt phím cảm ứng (Joystick Mobile)"
-            >
-              📱 Cảm ứng: TẮT
-            </button>
-            <button
-              type="button"
-              id="hud-leaderboard-btn"
-              class="pointer-events-auto w-full flex items-center justify-center gap-1 py-0.5 sm:py-1 px-2 rounded-lg bg-amber-400/20 hover:bg-amber-400/35 border border-amber-300/45 text-[10px] sm:text-[11px] font-sans font-bold text-amber-200 cursor-pointer transition"
-              title="Mở Bảng Xếp Hạng Tuần / Tháng (Phím L)"
-            >
-              🏆 Bảng Xếp Hạng [L]
-            </button>
-            <button
-              type="button"
-              id="hud-pause-menu-btn"
-              class="pointer-events-auto w-full flex items-center justify-center gap-1 py-0.5 sm:py-1 px-2 rounded-lg bg-rose-500/18 hover:bg-rose-500/32 border border-rose-400/40 text-[10px] sm:text-[11px] font-sans font-bold text-rose-100 cursor-pointer transition"
-              title="Mở Menu trong trận (Phím ESC): Chỉnh âm thanh / Thoát trận"
-            >
-              ⚙️ Menu [ESC]
-            </button>
-            <button
-              type="button"
-              id="hud-switch-role-btn"
-              class="hidden pointer-events-auto w-full flex items-center justify-center gap-1 py-0.5 sm:py-1 px-2 rounded-lg bg-sky-500/20 hover:bg-sky-500/35 border border-sky-400/40 text-[10px] sm:text-[11px] font-sans font-bold text-sky-200 cursor-pointer transition"
-              title="Quay lại màn hình chọn Phe & Phòng Online"
-            >
-              🔄 Đổi Phe / Phòng
-            </button>
-          </div>
-        </div>
       </div>
 
-      <!-- Floating Toasts -->
-      <div id="hud-toast-stack" class="fixed top-[364px] right-4 flex flex-col items-end gap-1.5"></div>
+      <!-- Floating Toasts (neatly tucked directly below the Minimap!) -->
+      <div id="hud-toast-stack" class="fixed top-[160px] sm:top-[224px] right-2.5 sm:right-4 flex flex-col items-end gap-1.5"></div>
 
       <!-- Death / Respawn Centered Banner -->
       <div
@@ -1264,11 +1148,8 @@ export class HUD {
     `;
   }
 
-  public setMutedVisual(muted: boolean): void {
-    this.muteBtnEl.textContent = muted ? '🔇 Đã tắt [M]' : '🔊 Âm thanh [M]';
-    this.muteBtnEl.className = muted
-      ? 'pointer-events-auto w-full flex items-center justify-center gap-1.5 py-1 px-2 rounded-lg bg-rose-500/20 hover:bg-rose-500/30 border border-rose-400/35 text-[11px] font-sans font-semibold text-rose-200 cursor-pointer transition'
-      : 'pointer-events-auto w-full flex items-center justify-center gap-1.5 py-1 px-2 rounded-lg bg-white/10 hover:bg-white/20 border border-white/15 text-[11px] font-sans font-semibold text-white/90 cursor-pointer transition';
+  public setMutedVisual(_muted: boolean): void {
+    // Mute & master volume controls live inside the [ESC] Pause Menu (and hotkey [M])
   }
 
   public triggerDogBarkAlert(reason: DetectionReason = 'seen'): void {
@@ -1339,7 +1220,7 @@ export class HUD {
     telemetry: PlayerTelemetry,
     state: GameStateSnapshot,
     danger: DangerStatus,
-    stats: EngineStats,
+    _stats: EngineStats,
     guards: NPCSnapshot[],
     dogs: DogSnapshot[],
     fieldPatches: FieldPatch[],
@@ -1699,25 +1580,7 @@ export class HUD {
     this.sprintBadgeEl.classList.toggle('hidden', !telemetry.isSprinting);
     this.exhaustedBadgeEl.classList.toggle('hidden', !telemetry.isExhausted);
 
-    // 8b. Flashlight badge (dynamic range + Guard cyan theme) & Crosshair
-    const rangeM = Math.round(telemetry.flashlightRange);
-    if (isGuard) {
-      this.flashlightBadgeEl.textContent = telemetry.isFlashlightOn
-        ? `🔦 Đèn xanh [F]: BẬT ${rangeM}m`
-        : '🌑 Đèn xanh [F]: TẮT';
-      this.flashlightBadgeEl.className = telemetry.isFlashlightOn
-        ? 'w-full flex items-center justify-center gap-1 py-1 px-2 rounded-lg bg-sky-400/20 border border-sky-300/50 text-[11px] font-sans font-bold text-sky-200 whitespace-nowrap'
-        : 'w-full flex items-center justify-center gap-1 py-1 px-2 rounded-lg bg-white/5 border border-white/15 text-[11px] font-sans font-semibold text-white/55 whitespace-nowrap';
-    } else {
-      this.flashlightBadgeEl.textContent = telemetry.isFlashlightOn
-        ? `🔦 Đèn [F]: BẬT ${rangeM}m`
-        : '🌑 Đèn [F]: TẮT';
-      this.flashlightBadgeEl.className = telemetry.isFlashlightOn
-        ? 'w-full flex items-center justify-center gap-1 py-1 px-2 rounded-lg bg-amber-400/20 border border-amber-300/45 text-[11px] font-sans font-bold text-amber-200 whitespace-nowrap'
-        : 'w-full flex items-center justify-center gap-1 py-1 px-2 rounded-lg bg-white/5 border border-white/15 text-[11px] font-sans font-semibold text-white/55 whitespace-nowrap';
-    }
-
-    // Guard always sees FPS precision reticle during gameplay; Thief sees dot when pointer-locked
+    // 8b. Guard always sees FPS precision reticle during gameplay; Thief sees dot when pointer-locked
     const canShowReticle = !shopOpen && !this.emoteWheel.isOpen();
     this.crosshairDotEl.classList.toggle('hidden', isGuard);
     this.fpsCrosshairEl.classList.toggle('hidden', !isGuard);
@@ -1842,47 +1705,6 @@ export class HUD {
       this.rosterGuardTextEl.textContent = `👮 Bảo vệ: ${roster.totalGuards} (${roster.humanGuards} Người / ${roster.botGuards} Bot)`;
       this.rosterThiefTextEl.textContent = `🥷 Trộm: ${roster.totalThieves} (${roster.humanThieves} Người / ${roster.botThieves} Bot)`;
     }
-
-    const totalGuards = guards.length;
-    this.statFpsEl.textContent = String(stats.fps);
-    const fpsCls =
-      stats.fps >= 65
-        ? 'text-emerald-400'
-        : stats.fps >= 45
-          ? 'text-amber-300'
-          : 'text-rose-400';
-    if (this.statFpsEl.className !== fpsCls) this.statFpsEl.className = fpsCls;
-    this.statCallsEl.textContent = String(stats.drawCalls);
-
-    if (this.sessionMode === 'online') {
-      const totalHumans = roster
-        ? roster.humanGuards + roster.humanThieves
-        : remotePlayers.filter((r) => !r.isBot).length + 1;
-      const totalBots = roster
-        ? roster.botGuards + roster.botThieves
-        : totalGuards + remotePlayers.filter((r) => r.isBot).length;
-      if (!isGuard && danger.chaseCount > 0) {
-        this.statGuardsEl.textContent = `${danger.chaseCount} AI ĐUỔI`;
-        this.statGuardsEl.className = 'text-rose-400 font-bold truncate';
-      } else {
-        this.statGuardsEl.textContent = `🌐 ${totalHumans} Người · ${totalBots} Bot`;
-        this.statGuardsEl.className = 'text-emerald-300 font-bold truncate';
-      }
-    } else {
-      this.statGuardsEl.textContent =
-        danger.chaseCount > 0
-          ? `${danger.chaseCount}/${totalGuards} ĐUỔI`
-          : danger.alertCount > 0
-            ? `${danger.alertCount}/${totalGuards} CẢNH BÁO`
-            : '6 Vàng · 4 Xanh';
-      this.statGuardsEl.className =
-        danger.chaseCount > 0
-          ? 'text-rose-400 font-bold truncate'
-          : danger.alertCount > 0
-            ? 'text-amber-300 font-bold truncate'
-            : 'text-sky-300 truncate';
-    }
-    this.statPosEl.textContent = `${Math.round(telemetry.position.x)}, ${Math.round(telemetry.position.z)}`;
 
     // 10. Dynamic 4x4 Interwoven 2D Minimap (including Remote Players, Field-Edge Hiding Bushes, Stunned Guards & Dogs!)
     this.renderMinimap(

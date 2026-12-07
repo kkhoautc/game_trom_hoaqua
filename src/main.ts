@@ -25,6 +25,7 @@ import type {
 } from './types';
 import { AuthOverlay, type OnlineSessionSelection } from './ui/AuthOverlay';
 import { DonateModal } from './ui/DonateModal';
+import { GuideModal } from './ui/GuideModal';
 import { HUD } from './ui/HUD';
 import { LeaderboardModal } from './ui/LeaderboardModal';
 import { MatchSummaryModal } from './ui/MatchSummaryModal';
@@ -129,6 +130,7 @@ function bootstrap(): void {
   let matchSummaryModal!: MatchSummaryModal;
   let pauseMenuModal!: PauseMenuModal;
   let donateModal!: DonateModal;
+  let guideModal!: GuideModal;
   let hud!: HUD;
   let touchControls!: TouchControls;
   let authOverlay!: AuthOverlay;
@@ -422,7 +424,8 @@ function bootstrap(): void {
         gameStarted &&
         !authOverlay.isOpen() &&
         !shopModal.isOpen() &&
-        !pauseMenuModal.isOpen()
+        !pauseMenuModal.isOpen() &&
+        !guideModal.isOpen()
       ) {
         player.setInputEnabled(!isOpen);
       }
@@ -441,13 +444,28 @@ function bootstrap(): void {
         gameStarted &&
         !authOverlay.isOpen() &&
         !shopModal.isOpen() &&
-        !leaderboardModal.isOpen()
+        !leaderboardModal.isOpen() &&
+        !guideModal.isOpen()
       ) {
         player.setInputEnabled(!isOpen);
       }
     },
     onAudioChanged: (muted) => {
       hud.setMutedVisual(muted);
+    },
+    onOpenGuide: () => {
+      guideModal.open(false);
+    },
+    onOpenLeaderboard: () => {
+      leaderboardModal.open(player.role);
+    },
+    onToggleTouchControls: () => {
+      const nowOn = touchControls.toggleEnabled();
+      hud.pushToast(
+        nowOn ? '📱 Đã bật phím cảm ứng (Joystick Mobile)' : '⌨️ Đã tắt phím cảm ứng',
+        'info'
+      );
+      return nowOn;
     },
     onExitMatch: () => {
       exitMatchToLobby('Đã thoát trận về sảnh chờ.');
@@ -457,6 +475,22 @@ function bootstrap(): void {
     onCopied: (msg) => {
       audio.playCashRegister();
       hud.pushToast(msg, 'crop');
+    },
+  });
+  guideModal = new GuideModal(hudRoot, {
+    onOpenChange: (isOpen) => {
+      if (isOpen && gameStarted) {
+        player.exitPointerLock();
+      }
+      if (
+        gameStarted &&
+        !authOverlay.isOpen() &&
+        !shopModal.isOpen() &&
+        !leaderboardModal.isOpen() &&
+        !pauseMenuModal.isOpen()
+      ) {
+        player.setInputEnabled(!isOpen);
+      }
     },
   });
 
@@ -801,7 +835,8 @@ function bootstrap(): void {
           !leaderboardModal.isOpen() &&
           !pauseMenuModal.isOpen() &&
           !hud.isEmoteMenuOpen() &&
-          !donateModal.isOpen()
+          !donateModal.isOpen() &&
+          !guideModal.isOpen()
         ) {
           pauseMenuModal.open();
           return;
@@ -1461,6 +1496,13 @@ function bootstrap(): void {
         player.setInputEnabled(true);
       }
     },
+    onAuthenticated: (user) => {
+      const userKey = user.isGuest ? 'guest_first' : `user_${user.id}`;
+      guideModal.openIfFirstTime(userKey);
+    },
+    onOpenGuide: () => {
+      guideModal.open(false);
+    },
     onOpenLeaderboard: () => {
       leaderboardModal.open('thief');
     },
@@ -1476,7 +1518,13 @@ function bootstrap(): void {
   window.addEventListener('keydown', (e) => {
     if (e.repeat) return;
     const target = e.target as HTMLElement | null;
+    if (e.code === 'Escape' && guideModal.isOpen()) {
+      e.preventDefault();
+      guideModal.close();
+      return;
+    }
     if (
+      guideModal.isOpen() ||
       donateModal.isOpen() ||
       authOverlay.isOpen() ||
       leaderboardModal.isOpen() ||

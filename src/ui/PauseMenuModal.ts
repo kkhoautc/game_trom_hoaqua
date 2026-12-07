@@ -4,6 +4,9 @@ export interface PauseMenuCallbacks {
   onOpenChange?: (isOpen: boolean) => void;
   onExitMatch?: () => void;
   onAudioChanged?: (muted: boolean, volume: number) => void;
+  onOpenGuide?: () => void;
+  onOpenLeaderboard?: () => void;
+  onToggleTouchControls?: () => boolean;
 }
 
 /**
@@ -136,8 +139,33 @@ export class PauseMenuModal {
           </div>
         </div>
 
+        <!-- Utility Shortcuts Row (moved cleanly into ESC Menu so HUD stays uncluttered!) -->
+        <div class="mt-3.5 grid grid-cols-3 gap-2">
+          <button
+            type="button"
+            id="pause-guide-btn"
+            class="py-2 px-2 rounded-xl bg-emerald-500/16 hover:bg-emerald-500/28 border border-emerald-400/40 text-emerald-200 text-[11px] font-extrabold cursor-pointer transition"
+          >
+            📖 Hướng dẫn
+          </button>
+          <button
+            type="button"
+            id="pause-leaderboard-btn"
+            class="py-2 px-2 rounded-xl bg-amber-400/16 hover:bg-amber-400/28 border border-amber-300/45 text-amber-200 text-[11px] font-extrabold cursor-pointer transition"
+          >
+            🏆 BXH [L]
+          </button>
+          <button
+            type="button"
+            id="pause-touch-btn"
+            class="py-2 px-2 rounded-xl bg-white/8 hover:bg-white/16 border border-white/15 text-white/85 text-[11px] font-bold cursor-pointer transition"
+          >
+            📱 Cảm ứng
+          </button>
+        </div>
+
         <!-- Primary Action Buttons -->
-        <div class="mt-5 space-y-2.5">
+        <div class="mt-4 space-y-2.5">
           <button
             type="button"
             id="pause-resume-btn"
@@ -198,6 +226,18 @@ export class PauseMenuModal {
       if (!this.audio.isMuted()) {
         this.audio.playFlashlightClick(true);
       }
+    });
+
+    this.overlay.querySelector('#pause-guide-btn')?.addEventListener('click', () => {
+      this.close();
+      this.callbacks.onOpenGuide?.();
+    });
+    this.overlay.querySelector('#pause-leaderboard-btn')?.addEventListener('click', () => {
+      this.close();
+      this.callbacks.onOpenLeaderboard?.();
+    });
+    this.overlay.querySelector('#pause-touch-btn')?.addEventListener('click', () => {
+      this.callbacks.onToggleTouchControls?.();
     });
 
     this.overlay.querySelector('#pause-exit-match-btn')?.addEventListener('click', () => {
