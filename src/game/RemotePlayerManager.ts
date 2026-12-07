@@ -62,10 +62,19 @@ interface RemoteTracerBullet {
   maxAge: number;
 }
 
+interface RemoteHitscanStreak {
+  active: boolean;
+  mesh: THREE.Mesh;
+  mat: THREE.MeshBasicMaterial;
+  age: number;
+  maxAge: number;
+}
+
 export class RemotePlayerManager {
   private readonly rootGroup = new THREE.Group();
   private readonly remotes = new Map<string, RemoteAgent>();
   private readonly bullets: RemoteTracerBullet[] = [];
+  private readonly hitscanStreaks: RemoteHitscanStreak[] = [];
 
   /** Shared unit volumetric beam geometry (length=1, baseRadius=1 along +Z) scaled per remote player */
   private readonly unitBeamGeo: THREE.BufferGeometry;
@@ -155,6 +164,22 @@ export class RemotePlayerManager {
         age: 0,
         maxAge: 1.5,
       });
+    }
+
+    // Instant thin Valorant/CrossFire hitscan tracer streaks for remote human Guard players
+    const streakGeo = new THREE.CylinderGeometry(0.014, 0.022, 1, 5, 1, true);
+    for (let i = 0; i < 20; i++) {
+      const mat = new THREE.MeshBasicMaterial({
+        color: 0xfff1b8,
+        transparent: true,
+        opacity: 0,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+      });
+      const mesh = new THREE.Mesh(streakGeo, mat);
+      mesh.visible = false;
+      this.rootGroup.add(mesh);
+      this.hitscanStreaks.push({ active: false, mesh, mat, age: 0, maxAge: 0.07 });
     }
   }
 
@@ -435,6 +460,10 @@ export class RemotePlayerManager {
       b.active = false;
       b.mesh.visible = false;
     }
+    for (const st of this.hitscanStreaks) {
+      st.active = false;
+      st.mesh.visible = false;
+    }
     this.latestSensorAlert = {
       active: false,
       kind: 'none',
@@ -446,6 +475,46 @@ export class RemotePlayerManager {
   }
 
   public spawnRemoteShot(payload: RemoteShotPayload): void {
+    // Instant Hitscan Streak (CrossFire / Valorant style — human Guard players!)
+    if (payload.hitscan) {
+      const streak = this.hitscanStreaks.find((s) => !s.active) ?? this.hitscanStreaks[0];
+      if (!streak) return;
+
+      this.tempVecA.set(payload.origin.x, payload.origin.y, payload.origin.z);
+      if (payload.hitPoint) {
+        this.tempVecB.set(payload.hitPoint.x, payload.hitPoint.y, payload.hitPoint.z);
+      } else {
+        this.tempVecB
+          .set(payload.dir.x, payload.dir.y, payload.dir.z)
+          .normalize()
+          .multiplyScalar(58)
+          .add(this.tempVecA);
+      }
+
+      const len = Math.max(0.5, Math.min(80, this.tempVecA.distanceTo(this.tempVecB)));
+      const dirX = (this.tempVecB.x - this.tempVecA.x) / len;
+      const dirY = (this.tempVecB.y - this.tempVecA.y) / len;
+      const dirZ = (this.tempVecB.z - this.tempVecA.z) / len;
+
+      streak.active = true;
+      streak.age = 0;
+      streak.maxAge = 0.075;
+      streak.mesh.position.set(
+        (this.tempVecA.x + this.tempVecB.x) * 0.5,
+        (this.tempVecA.y + this.tempVecB.y) * 0.5,
+        (this.tempVecA.z + this.tempVecB.z) * 0.5
+      );
+      this.tempVecA.set(dirX, dirY, dirZ).normalize();
+      this.tempQuat.setFromUnitVectors(this.upAxis, this.tempVecA);
+      streak.mesh.quaternion.copy(this.tempQuat);
+      streak.mesh.scale.set(1, len, 1);
+      streak.mat.color.setHex(payload.didHitTarget ? 0xfde047 : 0xfff3c4);
+      streak.mat.opacity = 0.85;
+      streak.mesh.visible = true;
+      return;
+    }
+
+    // Physical projectile fallback (Bot Cow Guards firing slow dodgeable shots)
     const slot = this.bullets.find((b) => !b.active);
     if (!slot) return;
 
@@ -821,6 +890,18 @@ export class RemotePlayerManager {
       }
 
       b.mesh.position.copy(b.position);
+    }
+
+    for (let i = 0; i < this.hitscanStreaks.length; i++) {
+      const st = this.hitscanStreaks[i];
+      if (!st.active) continue;
+      st.age += dt;
+      if (st.age >= st.maxAge) {
+        st.active = false;
+        st.mesh.visible = false;
+        continue;
+      }
+      st.mat.opacity = (1 - st.age / st.maxAge) * 0.85;
     }
   }
 

@@ -2017,19 +2017,39 @@ export class GameRoom {
     const len = Math.hypot(dx, dy, dz) || 1;
     const dir = { x: dx / len, y: dy / len, z: dz / len };
     const speed = gunStats.bulletSpeed;
+    const maxRange = 80;
 
-    // Broadcast crisp tracer bolt to other clients immediately
-    socket.to(this.socketRoomName).emit('combat:shot', {
-      shooterId: socket.id,
-      shooterName: p.username,
-      origin,
-      dir,
-      speed,
-    });
+    // Default tracer end point (instant hitscan line — overridden with exact hit impact point if we hit!)
+    let hitPoint = {
+      x: origin.x + dir.x * 65,
+      y: Math.max(0.05, origin.y + dir.y * 65),
+      z: origin.z + dir.z * 65,
+    };
+    if (dir.y < -0.005) {
+      const tGround = -origin.y / dir.y;
+      if (tGround > 0.5 && tGround < 65) {
+        hitPoint = {
+          x: origin.x + dir.x * tGround,
+          y: 0.05,
+          z: origin.z + dir.z * tGround,
+        };
+      }
+    }
 
-    // Lag-Compensated FPS Hitscan Validation:
-    // Validates the Guard's client crosshair hit against server position with movement/RTT tolerance
-    // so shots dead-on a sprinting Thief ALWAYS register crisply instead of missing behind due to lag!
+    const emitShotTracer = (didHitTarget: boolean) => {
+      socket.to(this.socketRoomName).emit('combat:shot', {
+        shooterId: socket.id,
+        shooterName: p.username,
+        origin,
+        dir,
+        hitPoint,
+        hitscan: true,
+        didHitTarget,
+        speed,
+      });
+    };
+
+    // 1. Lag-Compensated Instant FPS Hitscan (CrossFire / Valorant style — ZERO bullet travel delay!)
     const aimHit = payload.aimHit;
     if (aimHit && typeof aimHit.targetId === 'string' && aimHit.targetId.length > 0) {
       const validateRayHit = (
@@ -2037,12 +2057,14 @@ export class GameRoom {
         ty: number,
         tz: number,
         claimedHead: boolean
-      ): { valid: boolean; confirmedHead: boolean } => {
+      ): { valid: boolean; confirmedHead: boolean; impactPoint: { x: number; y: number; z: number } } => {
         const toX = tx - origin.x;
         const toY = ty + 1.0 - origin.y;
         const toZ = tz - origin.z;
         const along = toX * dir.x + toY * dir.y + toZ * dir.z;
-        if (along < -1.5 || along > 78) return { valid: false, confirmedHead: false };
+        if (along < -1.5 || along > maxRange) {
+          return { valid: false, confirmedHead: false, impactPoint: hitPoint };
+        }
 
         const clampedAlong = Math.max(0, along);
         const rx = origin.x + dir.x * clampedAlong;
@@ -2050,13 +2072,21 @@ export class GameRoom {
         const rz = origin.z + dir.z * clampedAlong;
         const horizMiss = Math.hypot(rx - tx, rz - tz);
         // Generous lag-compensation envelope for 10.6m/s runners over ~300ms Render RTT + 80ms bot sync
-        if (horizMiss > 4.6) return { valid: false, confirmedHead: false };
+        if (horizMiss > 4.6) {
+          return { valid: false, confirmedHead: false, impactPoint: hitPoint };
+        }
 
         const relY = ry - ty;
-        if (relY < -1.2 || relY > 3.2) return { valid: false, confirmedHead: false };
+        if (relY < -1.2 || relY > 3.2) {
+          return { valid: false, confirmedHead: false, impactPoint: hitPoint };
+        }
 
         const confirmedHead = Boolean(claimedHead) && relY >= 0.92;
-        return { valid: true, confirmedHead };
+        return {
+          valid: true,
+          confirmedHead,
+          impactPoint: { x: tx, y: ty + (confirmedHead ? 1.56 : 1.02), z: tz },
+        };
       };
 
       if (aimHit.targetKind === 'clone') {
@@ -2065,6 +2095,8 @@ export class GameRoom {
           const c = this.clones[cloneIdx];
           const check = validateRayHit(c.x, c.y, c.z, false);
           if (check.valid) {
+            hitPoint = check.impactPoint;
+            emitShotTracer(true);
             const popped = this.clones.splice(cloneIdx, 1)[0];
             this.io.to(this.socketRoomName).emit('tactical:clone_popped', {
               cloneId: popped.id,
@@ -2093,6 +2125,8 @@ export class GameRoom {
             Boolean(aimHit.isHeadshot)
           );
           if (check.valid) {
+            hitPoint = check.impactPoint;
+            emitShotTracer(true);
             const dmg = check.confirmedHead ? gunStats.headDamage : gunStats.bodyDamage;
             void this.applyPvpDamageToThief(p, victim, dmg, 'gun', now, check.confirmedHead);
             return;
@@ -2103,6 +2137,8 @@ export class GameRoom {
         if (bot && bot.fsmState !== 'DEAD') {
           const check = validateRayHit(bot.x, bot.y, bot.z, Boolean(aimHit.isHeadshot));
           if (check.valid) {
+            hitPoint = check.impactPoint;
+            emitShotTracer(true);
             const dmg = check.confirmedHead ? gunStats.headDamage : gunStats.bodyDamage;
             void this.applyGuardHitOnThiefBot(
               p,
@@ -2119,22 +2155,115 @@ export class GameRoom {
       }
     }
 
-    // Fallback physical bullet simulation (for leading shots or open-air fire without crosshair lock)
-    this.bullets.push({
-      shooterSocketId: socket.id,
-      shooterName: p.username,
-      x: origin.x,
-      y: origin.y,
-      z: origin.z,
-      vx: dir.x * speed,
-      vy: dir.y * speed,
-      vz: dir.z * speed,
-      bodyDamage: gunStats.bodyDamage,
-      headDamage: gunStats.headDamage,
-      isPlayerFpsGun: true,
-      age: 0,
-      maxAge: 1.45,
-    });
+    // 2. Instant Analytical Server Hitscan Raycast (even without aimHit — ZERO slow traveling bullets!)
+    const raySphereT = (cx: number, cy: number, cz: number, r: number): number | null => {
+      const ocx = origin.x - cx;
+      const ocy = origin.y - cy;
+      const ocz = origin.z - cz;
+      const b = ocx * dir.x + ocy * dir.y + ocz * dir.z;
+      const c = ocx * ocx + ocy * ocy + ocz * ocz - r * r;
+      const disc = b * b - c;
+      if (disc < 0) return null;
+      const sqrtD = Math.sqrt(disc);
+      let t = -b - sqrtD;
+      if (t < 0.05) t = -b + sqrtD;
+      return t >= 0.05 && t <= maxRange ? t : null;
+    };
+
+    let bestDist = maxRange + 1;
+    let bestKind: 'none' | 'clone' | 'human' | 'bot' = 'none';
+    let bestCloneIdx = -1;
+    let bestHuman: RoomPlayer | null = null;
+    let bestBotId: string | null = null;
+    let bestHeadshot = false;
+
+    // 2a. Decoy Clones
+    for (let ci = 0; ci < this.clones.length; ci++) {
+      const cl = this.clones[ci];
+      const t = raySphereT(cl.x, cl.y + 1.0, cl.z, 0.72);
+      if (t !== null && t < bestDist) {
+        bestDist = t;
+        bestKind = 'clone';
+        bestCloneIdx = ci;
+        bestHeadshot = false;
+      }
+    }
+
+    // 2b. Human Thieves (protected in Safe Zone & spawn shield)
+    for (const candidate of this.players.values()) {
+      if (candidate.role !== 'thief') continue;
+      if (candidate.socketId === socket.id) continue;
+      if (now < candidate.respawnShieldUntil) continue;
+      if (this.worldSim.isInSafeZone(candidate.state.x, candidate.state.z)) continue;
+
+      const tHead = raySphereT(candidate.state.x, candidate.state.y + 1.56, candidate.state.z, 0.5);
+      const tChest = raySphereT(candidate.state.x, candidate.state.y + 1.02, candidate.state.z, 0.62);
+      const tLegs = raySphereT(candidate.state.x, candidate.state.y + 0.48, candidate.state.z, 0.56);
+      let tBody: number | null = tChest;
+      if (tLegs !== null && (tBody === null || tLegs < tBody)) tBody = tLegs;
+
+      if (tHead !== null && (tBody === null || tHead <= tBody + 0.35)) {
+        if (tHead < bestDist) {
+          bestDist = tHead;
+          bestKind = 'human';
+          bestHuman = candidate;
+          bestHeadshot = true;
+        }
+      } else if (tBody !== null && tBody < bestDist) {
+        bestDist = tBody;
+        bestKind = 'human';
+        bestHuman = candidate;
+        bestHeadshot = false;
+      }
+    }
+
+    // 2c. Online Bot Thieves
+    const botRayHit = this.botEngine.raycastThiefBots(origin, dir, Math.min(maxRange, bestDist));
+    if (botRayHit && botRayHit.dist < bestDist) {
+      bestDist = botRayHit.dist;
+      bestKind = 'bot';
+      bestBotId = botRayHit.bot.id;
+      bestHeadshot = botRayHit.isHeadshot;
+    }
+
+    if (bestKind !== 'none') {
+      hitPoint = {
+        x: origin.x + dir.x * bestDist,
+        y: origin.y + dir.y * bestDist,
+        z: origin.z + dir.z * bestDist,
+      };
+      emitShotTracer(true);
+
+      if (bestKind === 'clone' && bestCloneIdx >= 0) {
+        const popped = this.clones.splice(bestCloneIdx, 1)[0];
+        this.io.to(this.socketRoomName).emit('tactical:clone_popped', {
+          cloneId: popped.id,
+          ownerName: popped.ownerName,
+          shooterName: p.username,
+          x: popped.x,
+          z: popped.z,
+          taunt: '💨 Lêu lêu! Trúng ảnh phân thân rồi!',
+        });
+      } else if (bestKind === 'human' && bestHuman) {
+        const dmg = bestHeadshot ? gunStats.headDamage : gunStats.bodyDamage;
+        void this.applyPvpDamageToThief(p, bestHuman, dmg, 'gun', now, bestHeadshot);
+      } else if (bestKind === 'bot' && bestBotId) {
+        const dmg = bestHeadshot ? gunStats.headDamage : gunStats.bodyDamage;
+        void this.applyGuardHitOnThiefBot(
+          p,
+          bestBotId,
+          dmg,
+          'gun',
+          p.state.x,
+          p.state.z,
+          bestHeadshot
+        );
+      }
+      return;
+    }
+
+    // Missed open-air shot: broadcast instant tracer streak only (no slow projectile!)
+    emitShotTracer(false);
   }
 
   public handleCombatMelee(

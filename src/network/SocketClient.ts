@@ -171,6 +171,9 @@ export interface RemoteShotPayload {
   shooterName: string;
   origin: { x: number; y: number; z: number };
   dir: { x: number; y: number; z: number };
+  hitPoint?: { x: number; y: number; z: number };
+  hitscan?: boolean;
+  didHitTarget?: boolean;
   speed: number;
 }
 

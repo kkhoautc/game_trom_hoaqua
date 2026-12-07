@@ -405,7 +405,7 @@ export class ShopModal {
                 </div>
                 <div class="flex items-center gap-1 mt-2">${makePips(gunLvl)}</div>
                 <p class="text-xs text-white/65 mt-2 leading-relaxed">
-                  Bắn liên thanh tốc độ cao (<strong class="text-cyan-200">6.5 → 10.0 viên/s</strong>, tốc đạn <strong class="text-cyan-200">56 → 76 m/s</strong>). Trúng thân <strong class="text-sky-200">${gunBodyCur} HP</strong>, bắn vào <strong class="text-amber-300">ĐẦU x3 (${gunHeadCur} HP)</strong>!
+                  Cơ chế <strong class="text-emerald-300">Hitscan FPS tức thì</strong> (như CrossFire / Valorant — bấm là trúng ngay, không chờ đạn bay!), bắn liên thanh <strong class="text-cyan-200">6.5 → 10.0 viên/s</strong>. Thân <strong class="text-sky-200">${gunBodyCur} HP</strong>, bắn vào <strong class="text-amber-300">ĐẦU x3 (${gunHeadCur} HP)</strong>!
                 </p>
               </div>
               <div class="flex items-center justify-between gap-2 pt-2.5 border-t border-white/10">

@@ -680,6 +680,77 @@ export class BotEngine {
     return null;
   }
 
+  /**
+   * Instant FPS Hitscan raycast against all alive Bot Thieves (0ms travel time — CrossFire / Valorant style!).
+   * Returns the closest hit along `(origin, dir)` up to `maxDist`, distinguishing Head vs Body.
+   */
+  public raycastThiefBots(
+    origin: { x: number; y: number; z: number },
+    dir: { x: number; y: number; z: number },
+    maxDist = 80
+  ): {
+    bot: ThiefBot;
+    isHeadshot: boolean;
+    dist: number;
+    hitPoint: { x: number; y: number; z: number };
+  } | null {
+    const raySphereT = (cx: number, cy: number, cz: number, r: number): number | null => {
+      const ocx = origin.x - cx;
+      const ocy = origin.y - cy;
+      const ocz = origin.z - cz;
+      const b = ocx * dir.x + ocy * dir.y + ocz * dir.z;
+      const c = ocx * ocx + ocy * ocy + ocz * ocz - r * r;
+      const disc = b * b - c;
+      if (disc < 0) return null;
+      const sqrtD = Math.sqrt(disc);
+      let t = -b - sqrtD;
+      if (t < 0.05) t = -b + sqrtD;
+      return t >= 0.05 && t <= maxDist ? t : null;
+    };
+
+    let best: {
+      bot: ThiefBot;
+      isHeadshot: boolean;
+      dist: number;
+    } | null = null;
+
+    for (const tb of this.thiefBots.values()) {
+      if (tb.fsmState === 'DEAD') continue;
+      const tHead = raySphereT(tb.x, tb.y + 1.56, tb.z, 0.5);
+      const tChest = raySphereT(tb.x, tb.y + 1.02, tb.z, 0.62);
+      const tLegs = raySphereT(tb.x, tb.y + 0.48, tb.z, 0.56);
+
+      let tBody: number | null = tChest;
+      if (tLegs !== null && (tBody === null || tLegs < tBody)) tBody = tLegs;
+
+      let chosenT: number | null = null;
+      let isHeadshot = false;
+      if (tHead !== null && (tBody === null || tHead <= tBody + 0.35)) {
+        chosenT = tHead;
+        isHeadshot = true;
+      } else if (tBody !== null) {
+        chosenT = tBody;
+        isHeadshot = false;
+      }
+
+      if (chosenT !== null && (!best || chosenT < best.dist)) {
+        best = { bot: tb, isHeadshot, dist: chosenT };
+      }
+    }
+
+    if (!best) return null;
+    return {
+      bot: best.bot,
+      isHeadshot: best.isHeadshot,
+      dist: best.dist,
+      hitPoint: {
+        x: origin.x + dir.x * best.dist,
+        y: origin.y + dir.y * best.dist,
+        z: origin.z + dir.z * best.dist,
+      },
+    };
+  }
+
   public getThiefBotById(id: string): ThiefBot | undefined {
     return this.thiefBots.get(id);
   }

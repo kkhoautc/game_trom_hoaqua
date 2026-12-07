@@ -20,11 +20,18 @@ interface DustParticle {
   size: number;
 }
 
-interface LocalGuardBullet {
+interface LocalTracerStreak {
   active: boolean;
-  mesh: THREE.Group;
-  position: THREE.Vector3;
-  velocity: THREE.Vector3;
+  mesh: THREE.Mesh;
+  mat: THREE.MeshBasicMaterial;
+  age: number;
+  maxAge: number;
+}
+
+interface LocalImpactSpark {
+  active: boolean;
+  mesh: THREE.Mesh;
+  mat: THREE.MeshBasicMaterial;
   age: number;
   maxAge: number;
 }
@@ -159,16 +166,26 @@ export class Player {
   private readonly slashArcMat: THREE.MeshBasicMaterial;
   private readonly attackForwardVec = new THREE.Vector3();
 
-  // Guard rapid-fire FPS rifle state (pooled fast cyan-white tracer bolts, zero per-shot allocations)
+  // Guard CrossFire/Valorant instant-hitscan FPS rifle state (thin tracers + muzzle flash + impact sparks + light recoil)
   private gunCooldown = 0;
   private gunMaxCooldown = 0.155;
   private gunAimTimer = 0;
   private isGuardFiringHeld = false;
   private isRightMouseAds = false;
+  private recoilPitchAccum = 0;
+  private recoilRecoveryDelay = 0;
+  private recoilShotCount = 0;
+  private cameraPunchPitch = 0;
+  private cameraPunchYaw = 0;
+  private muzzleFlashTimer = 0;
   private readonly bulletRoot = new THREE.Group();
-  private readonly localBullets: LocalGuardBullet[] = [];
+  private readonly localTracers: LocalTracerStreak[] = [];
+  private readonly localSparks: LocalImpactSpark[] = [];
+  private muzzleFlashMesh!: THREE.Mesh;
+  private muzzleFlashMat!: THREE.MeshBasicMaterial;
   private readonly upAxis = new THREE.Vector3(0, 1, 0);
   private readonly bulletQuat = new THREE.Quaternion();
+  private readonly tracerMid = new THREE.Vector3();
   private readonly shotDir = new THREE.Vector3();
   private readonly shotOrigin = new THREE.Vector3();
   private readonly aimRayDir = new THREE.Vector3();
@@ -356,30 +373,51 @@ export class Player {
   }
 
   private initLocalBulletPool(count: number): void {
-    const coreGeo = new THREE.CapsuleGeometry(0.055, 0.62, 3, 6);
-    const coreMat = new THREE.MeshBasicMaterial({ color: 0xe0f2fe });
-    const glowGeo = new THREE.CapsuleGeometry(0.11, 0.72, 3, 6);
-    const glowMat = new THREE.MeshBasicMaterial({
-      color: 0x38bdf8,
+    // 1. Razor-thin instant Valorant / CrossFire ballistic tracer streaks (unit height=1 along +Y, scaled per shot!)
+    const tracerGeo = new THREE.CylinderGeometry(0.012, 0.02, 1, 5, 1, true);
+    const tracerPoolSize = Math.min(18, Math.max(10, count));
+    for (let i = 0; i < tracerPoolSize; i++) {
+      const mat = new THREE.MeshBasicMaterial({
+        color: 0xfff1b8,
+        transparent: true,
+        opacity: 0,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+      });
+      const mesh = new THREE.Mesh(tracerGeo, mat);
+      mesh.visible = false;
+      this.bulletRoot.add(mesh);
+      this.localTracers.push({ active: false, mesh, mat, age: 0, maxAge: 0.065 });
+    }
+
+    // 2. Impact sparks at exact instant hit point
+    const sparkGeo = new THREE.OctahedronGeometry(0.12, 0);
+    for (let i = 0; i < 10; i++) {
+      const mat = new THREE.MeshBasicMaterial({
+        color: 0xffd166,
+        transparent: true,
+        opacity: 0,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+      });
+      const mesh = new THREE.Mesh(sparkGeo, mat);
+      mesh.visible = false;
+      this.bulletRoot.add(mesh);
+      this.localSparks.push({ active: false, mesh, mat, age: 0, maxAge: 0.095 });
+    }
+
+    // 3. Muzzle flash burst at gun barrel
+    const flashGeo = new THREE.OctahedronGeometry(0.18, 0);
+    this.muzzleFlashMat = new THREE.MeshBasicMaterial({
+      color: 0xffd76a,
       transparent: true,
-      opacity: 0.52,
+      opacity: 0,
+      blending: THREE.AdditiveBlending,
       depthWrite: false,
     });
-    for (let i = 0; i < count; i++) {
-      const g = new THREE.Group();
-      g.visible = false;
-      g.add(new THREE.Mesh(coreGeo, coreMat));
-      g.add(new THREE.Mesh(glowGeo, glowMat));
-      this.bulletRoot.add(g);
-      this.localBullets.push({
-        active: false,
-        mesh: g,
-        position: new THREE.Vector3(),
-        velocity: new THREE.Vector3(),
-        age: 0,
-        maxAge: 1.5,
-      });
-    }
+    this.muzzleFlashMesh = new THREE.Mesh(flashGeo, this.muzzleFlashMat);
+    this.muzzleFlashMesh.visible = false;
+    this.bulletRoot.add(this.muzzleFlashMesh);
   }
 
   public getCharacterYaw(): number {
@@ -793,23 +831,89 @@ export class Player {
       }
     }
 
-    // Subtle crisp vertical FPS recoil kick (smaller while holding Right-Click ADS)
-    const recoilKick = this.isRightMouseAds ? 0.0022 : 0.0038;
-    this.targetPitch = Math.max(this.guardMinPitch, this.targetPitch - recoilKick);
+    // Light, crisp CrossFire / Valorant rifle recoil:
+    // - Shot 1 is razor-accurate with gentle vertical lift
+    // - Spraying adds light controllable climb + subtle horizontal sway (tighter in Right-Click ADS)
+    // - Visual camera punch snaps up briefly and smoothly recovers between bursts!
+    this.recoilShotCount = Math.min(10, this.recoilShotCount + 1);
+    this.recoilRecoveryDelay = 0.14;
+    const isAds = this.isRightMouseAds;
+    const baseClimb =
+      this.recoilShotCount <= 2
+        ? isAds
+          ? 0.0032
+          : 0.0048
+        : isAds
+          ? 0.0048
+          : 0.0074;
+    const climbCap = isAds ? 0.085 : 0.13;
+    const appliedClimb = Math.max(0, Math.min(baseClimb, climbCap - this.recoilPitchAccum));
+    this.recoilPitchAccum += appliedClimb;
+    this.targetPitch = Math.max(this.guardMinPitch, this.targetPitch - appliedClimb);
+
+    const horizSway =
+      this.recoilShotCount <= 1
+        ? 0
+        : (Math.random() - 0.5) * (isAds ? 0.0038 : 0.0072);
+    this.targetYaw += horizSway;
+
+    this.cameraPunchPitch = Math.min(
+      isAds ? 0.015 : 0.024,
+      this.cameraPunchPitch + (isAds ? 0.0068 : 0.0105)
+    );
+    this.cameraPunchYaw = (Math.random() - 0.5) * (isAds ? 0.0035 : 0.006);
 
     const speed = 56 + this.guardUpgrades.gunLevel * 4;
 
-    const slot = this.localBullets.find((b) => !b.active);
-    if (slot) {
-      slot.active = true;
-      slot.age = 0;
-      slot.maxAge = 1.4;
-      slot.position.copy(this.shotOrigin);
-      slot.velocity.copy(this.shotDir).multiplyScalar(speed);
-      slot.mesh.position.copy(slot.position);
+    // 4. Instant Hitscan Visuals: Razor-thin Tracer Streak + Muzzle Flash + Instant Impact Spark!
+    const streakLen = Math.max(0.6, Math.min(76, this.shotOrigin.distanceTo(this.aimTargetPoint)));
+    const tracer = this.localTracers.find((t) => !t.active) ?? this.localTracers[0];
+    if (tracer) {
+      tracer.active = true;
+      tracer.age = 0;
+      tracer.maxAge = 0.065;
+      this.tracerMid.copy(this.shotOrigin).addScaledVector(this.shotDir, streakLen * 0.5);
+      tracer.mesh.position.copy(this.tracerMid);
       this.bulletQuat.setFromUnitVectors(this.upAxis, this.shotDir);
-      slot.mesh.quaternion.copy(this.bulletQuat);
-      slot.mesh.visible = true;
+      tracer.mesh.quaternion.copy(this.bulletQuat);
+      tracer.mesh.scale.set(1, streakLen, 1);
+      tracer.mat.color.setHex(resolved?.hitTarget?.isHeadshot ? 0xfde047 : 0xfff3c4);
+      tracer.mat.opacity = 0.85;
+      tracer.mesh.visible = true;
+    }
+
+    // Muzzle flash burst at barrel (hidden in ultra-close 1st-person center so it never blocks sight)
+    if (!isFirstPerson) {
+      this.muzzleFlashTimer = 0.045;
+      this.muzzleFlashMesh.position.copy(this.shotOrigin);
+      this.muzzleFlashMesh.rotation.set(
+        Math.random() * Math.PI,
+        Math.random() * Math.PI,
+        Math.random() * Math.PI
+      );
+      this.muzzleFlashMesh.scale.set(1.15, 1.15, 1.85);
+      this.muzzleFlashMat.opacity = 0.95;
+      this.muzzleFlashMesh.visible = true;
+    }
+
+    // Impact spark right at exact hit point
+    const spark = this.localSparks.find((s) => !s.active) ?? this.localSparks[0];
+    if (spark && streakLen < 75) {
+      spark.active = true;
+      spark.age = 0;
+      spark.maxAge = resolved?.hitTarget ? 0.115 : 0.085;
+      spark.mesh.position.copy(this.aimTargetPoint);
+      spark.mesh.rotation.set(Math.random() * 3, Math.random() * 3, Math.random() * 3);
+      spark.mesh.scale.setScalar(resolved?.hitTarget?.isHeadshot ? 1.8 : resolved?.hitTarget ? 1.35 : 0.95);
+      spark.mat.color.setHex(
+        resolved?.hitTarget?.isHeadshot
+          ? 0xfacc15
+          : resolved?.hitTarget
+            ? 0xff5a5f
+            : 0xffe08a
+      );
+      spark.mat.opacity = 0.95;
+      spark.mesh.visible = true;
     }
 
     this.callbacks.onGuardShoot?.(
@@ -822,31 +926,68 @@ export class Player {
   }
 
   private updateLocalBullets(dt: number): void {
-    for (let i = 0; i < this.localBullets.length; i++) {
-      const b = this.localBullets[i];
-      if (!b.active) continue;
-
-      b.age += dt;
-      if (b.age >= b.maxAge) {
-        b.active = false;
-        b.mesh.visible = false;
+    // 1. Decay instant tracer streaks (~65ms crisp CrossFire/Valorant flash)
+    for (let i = 0; i < this.localTracers.length; i++) {
+      const tr = this.localTracers[i];
+      if (!tr.active) continue;
+      tr.age += dt;
+      if (tr.age >= tr.maxAge) {
+        tr.active = false;
+        tr.mesh.visible = false;
         continue;
       }
+      const remain = 1 - tr.age / tr.maxAge;
+      tr.mat.opacity = remain * 0.85;
+    }
 
-      b.position.x += b.velocity.x * dt;
-      b.position.y += b.velocity.y * dt;
-      b.position.z += b.velocity.z * dt;
-
-      if (
-        b.position.y < 0.05 ||
-        this.world.hitsVisionObstacle(b.position.x, b.position.z, 0.14)
-      ) {
-        b.active = false;
-        b.mesh.visible = false;
+    // 2. Decay impact sparks
+    for (let i = 0; i < this.localSparks.length; i++) {
+      const sp = this.localSparks[i];
+      if (!sp.active) continue;
+      sp.age += dt;
+      if (sp.age >= sp.maxAge) {
+        sp.active = false;
+        sp.mesh.visible = false;
         continue;
       }
+      const remain = 1 - sp.age / sp.maxAge;
+      sp.mat.opacity = remain * 0.95;
+      sp.mesh.scale.multiplyScalar(1 + dt * 5.5);
+    }
 
-      b.mesh.position.copy(b.position);
+    // 3. Decay muzzle flash
+    if (this.muzzleFlashTimer > 0) {
+      this.muzzleFlashTimer = Math.max(0, this.muzzleFlashTimer - dt);
+      if (this.muzzleFlashTimer <= 0) {
+        this.muzzleFlashMesh.visible = false;
+      } else {
+        this.muzzleFlashMat.opacity = (this.muzzleFlashTimer / 0.045) * 0.95;
+      }
+    }
+
+    // 4. Smooth Valorant / CrossFire recoil punch & vertical recovery when pausing fire
+    if (this.cameraPunchPitch > 0.0001) {
+      this.cameraPunchPitch *= Math.exp(-24 * dt);
+      if (this.cameraPunchPitch < 0.0001) this.cameraPunchPitch = 0;
+    }
+    if (Math.abs(this.cameraPunchYaw) > 0.0001) {
+      this.cameraPunchYaw *= Math.exp(-24 * dt);
+      if (Math.abs(this.cameraPunchYaw) < 0.0001) this.cameraPunchYaw = 0;
+    }
+    if (this.recoilRecoveryDelay > 0) {
+      this.recoilRecoveryDelay = Math.max(0, this.recoilRecoveryDelay - dt);
+    } else {
+      if (this.recoilShotCount > 0) {
+        this.recoilShotCount = 0;
+      }
+      if (this.recoilPitchAccum > 0.0002) {
+        const decay = this.recoilPitchAccum * (1 - Math.exp(-9.5 * dt));
+        this.recoilPitchAccum = Math.max(0, this.recoilPitchAccum - decay);
+        // Gently recover ~60% of upward climb back toward original aim height
+        this.targetPitch = Math.min(this.guardMaxPitch, this.targetPitch + decay * 0.6);
+      } else {
+        this.recoilPitchAccum = 0;
+      }
     }
   }
 
@@ -1759,13 +1900,18 @@ export class Player {
         this.camera.updateProjectionMatrix();
       }
 
-      const cosPitch = Math.cos(this.currentPitch);
-      const sinPitch = Math.sin(this.currentPitch);
-      const fwdX = -Math.sin(this.currentYaw) * cosPitch;
+      const visualYaw = this.currentYaw + this.cameraPunchYaw;
+      const visualPitch = Math.max(
+        this.guardMinPitch,
+        Math.min(this.guardMaxPitch, this.currentPitch - this.cameraPunchPitch)
+      );
+      const cosPitch = Math.cos(visualPitch);
+      const sinPitch = Math.sin(visualPitch);
+      const fwdX = -Math.sin(visualYaw) * cosPitch;
       const fwdY = -sinPitch;
-      const fwdZ = -Math.cos(this.currentYaw) * cosPitch;
-      const rightX = Math.cos(this.currentYaw);
-      const rightZ = -Math.sin(this.currentYaw);
+      const fwdZ = -Math.cos(visualYaw) * cosPitch;
+      const rightX = Math.cos(visualYaw);
+      const rightZ = -Math.sin(visualYaw);
 
       const effectiveDist =
         this.isRightMouseAds && this.currentDistance >= 0.72
