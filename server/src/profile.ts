@@ -123,13 +123,20 @@ export function getThiefDamageMultiplier(armorLevel: number): number {
 export function getGuardGunStats(gunLevel: number): {
   cooldownMs: number;
   bulletSpeed: number;
+  bodyDamage: number;
+  headDamage: number;
   rawDamage: number;
 } {
   const lvl = Math.max(0, Math.min(5, Math.floor(gunLevel)));
+  // FPS rapid-fire rifle: small body damage (8..11), high 3x Headshot crit (24..33), 6.5..10 shots/sec!
+  const bodyDamage = 8 + Math.floor((lvl + 1) / 2); // Lv0=8, Lv1=9, Lv2=9, Lv3=10, Lv4=10, Lv5=11
+  const headDamage = Math.round(bodyDamage * 3.0); // Lv0=24, Lv1=27, Lv2=27, Lv3=30, Lv4=30, Lv5=33
   return {
-    cooldownMs: Math.round(Math.max(0.75, 1.2 - lvl * 0.09) * 1000),
-    bulletSpeed: 34 + lvl * 4,
-    rawDamage: 25,
+    cooldownMs: Math.round(155 - lvl * 11), // 155ms -> 100ms
+    bulletSpeed: 56 + lvl * 4, // 56 -> 76 m/s
+    bodyDamage,
+    headDamage,
+    rawDamage: bodyDamage,
   };
 }
 

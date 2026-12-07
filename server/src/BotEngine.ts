@@ -656,15 +656,25 @@ export class BotEngine {
   // COMBAT HOOKS (Human Guard Bullet/Wolf -> Bot Thief, Human Thief Melee -> Bot Guard/Wolf)
   // =========================================================================
 
-  public findThiefBotAtBullet(bx: number, by: number, bz: number): ThiefBot | null {
-    const hitRadiusSq = 0.92 * 0.92;
+  public findThiefBotAtBullet(
+    bx: number,
+    by: number,
+    bz: number
+  ): { bot: ThiefBot; isHeadshot: boolean } | null {
     for (const tb of this.thiefBots.values()) {
       if (tb.fsmState === 'DEAD') continue;
       const dx = bx - tb.x;
       const dz = bz - tb.z;
-      const dy = by - (tb.y + 1.0);
-      if (dx * dx + dz * dz <= hitRadiusSq && Math.abs(dy) <= 1.25) {
-        return tb;
+      const horizDistSq = dx * dx + dz * dz;
+      const relY = by - tb.y;
+
+      // Head hitbox (top of 1.70m character: relY 1.26m..1.92m, radius 0.48m)
+      if (relY >= 1.26 && relY <= 1.92 && horizDistSq <= 0.48 * 0.48) {
+        return { bot: tb, isHeadshot: true };
+      }
+      // Body hitbox (feet to shoulders: relY -0.1m..1.32m, radius 0.68m)
+      if (relY >= -0.1 && relY <= 1.32 && horizDistSq <= 0.68 * 0.68) {
+        return { bot: tb, isHeadshot: false };
       }
     }
     return null;

@@ -191,7 +191,9 @@ interface ServerBullet {
   vx: number;
   vy: number;
   vz: number;
-  rawDamage: number;
+  bodyDamage: number;
+  headDamage: number;
+  isPlayerFpsGun: boolean;
   age: number;
   maxAge: number;
 }
@@ -206,7 +208,9 @@ export const MAX_PLAYERS_PER_ROOM = 15;
 const CROP_RESPAWN_MS = 20_000;
 const GUARD_PATROL_SALARY_INTERVAL_SEC = 25;
 const GUARD_PATROL_SALARY_AMOUNT = 10;
-const GUARD_HIT_REWARD = 15;
+const GUARD_BODY_HIT_REWARD = 5;
+const GUARD_HEADSHOT_REWARD = 15;
+const GUARD_DOG_HIT_REWARD = 15;
 const GUARD_KILL_BASE_REWARD = 80;
 const GUARD_MELEE_STUN_SEC = 3.5;
 const TICK_MS = 50; // 20Hz authoritative physics/AI tick
@@ -314,7 +318,9 @@ export class GameRoom {
           vx: dir.x * speed,
           vy: dir.y * speed,
           vz: dir.z * speed,
-          rawDamage: 20,
+          bodyDamage: 20,
+          headDamage: 20,
+          isPlayerFpsGun: false,
           age: 0,
           maxAge: 1.5,
         });
@@ -999,8 +1005,8 @@ export class GameRoom {
       p.state.equippedWeapon = 'none';
       p.state.isStunned = false;
       p.state.isHarvesting = false;
-      p.state.flashlightRange = 36;
-      p.state.flashlightHalfAngle = (22 * Math.PI) / 180;
+      p.state.flashlightRange = p.role === 'guard' ? 76 : 36;
+      p.state.flashlightHalfAngle = ((p.role === 'guard' ? 32 : 22) * Math.PI) / 180;
 
       p.stunnedUntil = 0;
       p.rootedUntil = 0;
@@ -1214,8 +1220,7 @@ export class GameRoom {
   private stepServerBullets(dt: number, now: number): void {
     if (this.bullets.length === 0) return;
 
-    const hitRadiusSq = 0.9 * 0.9;
-    const subSteps = 2;
+    const subSteps = 6; // High-precision substeps so fast 56-76m/s FPS bullets never tunnel past heads!
     const subDt = dt / subSteps;
 
     for (let i = this.bullets.length - 1; i >= 0; i--) {
@@ -1227,7 +1232,9 @@ export class GameRoom {
       }
 
       let hitHuman: RoomPlayer | null = null;
+      let hitHumanHeadshot = false;
       let hitBotThiefId: string | null = null;
+      let hitBotHeadshot = false;
       let hitCloneIdx = -1;
       let stopped = false;
 
@@ -1236,7 +1243,7 @@ export class GameRoom {
         b.y += b.vy * subDt;
         b.z += b.vz * subDt;
 
-        if (b.y < 0.05 || Math.abs(b.x) > 79 || Math.abs(b.z) > 79) {
+        if (b.y < 0.05 || b.y > 14 || Math.abs(b.x) > 79 || Math.abs(b.z) > 79) {
           stopped = true;
           break;
         }
@@ -1252,15 +1259,15 @@ export class GameRoom {
           const c = this.clones[ci];
           const dx = b.x - c.x;
           const dz = b.z - c.z;
-          const dy = b.y - (c.y + 1.0);
-          if (dx * dx + dz * dz <= 0.95 * 0.95 && Math.abs(dy) <= 1.3) {
+          const relY = b.y - c.y;
+          if (dx * dx + dz * dz <= 0.72 * 0.72 && relY >= -0.1 && relY <= 1.95) {
             hitCloneIdx = ci;
             break;
           }
         }
         if (hitCloneIdx >= 0) break;
 
-        // 1. Check Human Thieves
+        // 1. Check Human Thieves (separate precision HEAD vs BODY hitbox!)
         for (const candidate of this.players.values()) {
           if (candidate.role !== 'thief') continue;
           if (candidate.socketId === b.shooterSocketId) continue;
@@ -1268,18 +1275,29 @@ export class GameRoom {
 
           const dx = b.x - candidate.state.x;
           const dz = b.z - candidate.state.z;
-          const dy = b.y - (candidate.state.y + 1.0);
-          if (dx * dx + dz * dz <= hitRadiusSq && Math.abs(dy) <= 1.25) {
+          const horizSq = dx * dx + dz * dz;
+          const relY = b.y - candidate.state.y;
+
+          // Head hitbox (relY 1.26m..1.92m, radius 0.48m)
+          if (relY >= 1.26 && relY <= 1.92 && horizSq <= 0.48 * 0.48) {
             hitHuman = candidate;
+            hitHumanHeadshot = b.isPlayerFpsGun;
+            break;
+          }
+          // Body hitbox (relY -0.1m..1.32m, radius 0.68m)
+          if (relY >= -0.1 && relY <= 1.32 && horizSq <= 0.68 * 0.68) {
+            hitHuman = candidate;
+            hitHumanHeadshot = false;
             break;
           }
         }
         if (hitHuman) break;
 
-        // 2. Check Bot Thieves ([BOT] Trộm #1..5)
+        // 2. Check Bot Thieves ([BOT] Trộm #1..5) with precision HEAD vs BODY hitbox!
         const botHit = this.botEngine.findThiefBotAtBullet(b.x, b.y, b.z);
         if (botHit) {
-          hitBotThiefId = botHit.id;
+          hitBotThiefId = botHit.bot.id;
+          hitBotHeadshot = b.isPlayerFpsGun && botHit.isHeadshot;
           break;
         }
       }
@@ -1297,30 +1315,40 @@ export class GameRoom {
         });
       } else if (hitHuman) {
         this.bullets.splice(i, 1);
+        const dmg = hitHumanHeadshot ? b.headDamage : b.bodyDamage;
         if (b.shooterSocketId) {
           const shooter = this.players.get(b.shooterSocketId);
           if (shooter) {
-            void this.applyPvpDamageToThief(shooter, hitHuman, b.rawDamage, 'gun', now);
+            void this.applyPvpDamageToThief(
+              shooter,
+              hitHuman,
+              dmg,
+              'gun',
+              now,
+              hitHumanHeadshot
+            );
           }
         } else {
-          void this.applyBotDamageToHumanThief(hitHuman, b.rawDamage, 'gun', b.shooterName, now);
+          void this.applyBotDamageToHumanThief(hitHuman, dmg, 'gun', b.shooterName, now);
         }
       } else if (hitBotThiefId) {
         this.bullets.splice(i, 1);
+        const dmg = hitBotHeadshot ? b.headDamage : b.bodyDamage;
         if (b.shooterSocketId) {
           const shooter = this.players.get(b.shooterSocketId);
           if (shooter) {
             void this.applyGuardHitOnThiefBot(
               shooter,
               hitBotThiefId,
-              b.rawDamage,
+              dmg,
               'gun',
               shooter.state.x,
-              shooter.state.z
+              shooter.state.z,
+              hitBotHeadshot
             );
           }
         } else {
-          this.botEngine.applyDamageToThiefBot(hitBotThiefId, b.rawDamage, b.x, b.z);
+          this.botEngine.applyDamageToThiefBot(hitBotThiefId, dmg, b.x, b.z);
         }
       } else if (stopped) {
         this.bullets.splice(i, 1);
@@ -1394,14 +1422,21 @@ export class GameRoom {
     rawDamage: number,
     source: 'gun' | 'dog',
     attackerX: number,
-    attackerZ: number
+    attackerZ: number,
+    isHeadshot = false
   ): Promise<void> {
     if (guard.role !== 'guard') return;
     const res = this.botEngine.applyDamageToThiefBot(botId, rawDamage, attackerX, attackerZ);
     if (!res) return;
 
     const mult = this.mapEvent.rewardMultiplier;
-    const hitReward = Math.round(GUARD_HIT_REWARD * mult);
+    const baseReward =
+      source === 'dog'
+        ? GUARD_DOG_HIT_REWARD
+        : isHeadshot
+          ? GUARD_HEADSHOT_REWARD
+          : GUARD_BODY_HIT_REWARD;
+    const hitReward = Math.round(baseReward * mult);
 
     guard.guardProfile.money += hitReward;
     guard.guardProfile.stats.hitsLanded += 1;
@@ -1421,6 +1456,7 @@ export class GameRoom {
 
     guard.socket.emit('pvp:hit', {
       source,
+      isHeadshot,
       attackerSocketId: guard.socketId,
       attackerName: guard.username,
       victimSocketId: botId,
@@ -1466,7 +1502,8 @@ export class GameRoom {
     thief: RoomPlayer,
     rawDamage: number,
     source: 'gun' | 'dog',
-    now: number
+    now: number,
+    isHeadshot = false
   ): Promise<void> {
     if (thief.role !== 'thief' || guard.role !== 'guard') return;
     if (now < thief.respawnShieldUntil) return;
@@ -1478,7 +1515,13 @@ export class GameRoom {
     thief.state.hp = Math.max(0, thief.state.hp - appliedDamage);
 
     const mult = this.mapEvent.rewardMultiplier;
-    const hitReward = Math.round(GUARD_HIT_REWARD * mult);
+    const baseReward =
+      source === 'dog'
+        ? GUARD_DOG_HIT_REWARD
+        : isHeadshot
+          ? GUARD_HEADSHOT_REWARD
+          : GUARD_BODY_HIT_REWARD;
+    const hitReward = Math.round(baseReward * mult);
 
     guard.guardProfile.money += hitReward;
     guard.guardProfile.stats.hitsLanded += 1;
@@ -1512,6 +1555,7 @@ export class GameRoom {
 
     const hitPayload = {
       source,
+      isHeadshot,
       attackerSocketId: guard.socketId,
       attackerName: guard.username,
       victimSocketId: thief.socketId,
@@ -1607,12 +1651,13 @@ export class GameRoom {
     }
 
     // Money & gear ONLY exist inside the match — always start at $0 & Lv.0 upgrades!
+    // Guard starts with MAX visibility flashlight (76m / 32°) right from second 0!
     const profiles = createFreshMatchProfiles(baseProfiles);
 
     this.kickDuplicateUser(auth.userId, socket.id);
 
-    const initialRange = 36;
-    const initialHalfDeg = 22;
+    const initialRange = role === 'guard' ? 76 : 36;
+    const initialHalfDeg = role === 'guard' ? 32 : 22;
     const now = Date.now();
     this.lastActiveAt = now;
 
@@ -1767,11 +1812,11 @@ export class GameRoom {
       isFlashlightOn: Boolean(raw.isFlashlightOn),
       flashlightRange: Math.max(
         12,
-        Math.min(82, finiteOr(raw.flashlightRange, p.state.flashlightRange))
+        Math.min(100, finiteOr(raw.flashlightRange, p.state.flashlightRange))
       ),
       flashlightHalfAngle: Math.max(
         0.2,
-        Math.min(0.7, finiteOr(raw.flashlightHalfAngle, p.state.flashlightHalfAngle))
+        Math.min(0.85, finiteOr(raw.flashlightHalfAngle, p.state.flashlightHalfAngle))
       ),
       isHiddenInBush: p.role === 'thief' && Boolean(raw.isHiddenInBush),
       isHarvesting: p.role === 'thief' && Boolean(raw.isHarvesting),
@@ -1953,16 +1998,21 @@ export class GameRoom {
     if (now < p.stunnedUntil) return;
 
     const gunStats = getGuardGunStats(p.guardProfile.upgrades.gunLevel);
-    if (now - p.lastShootAt < Math.max(480, gunStats.cooldownMs - 140)) return;
+    if (now - p.lastShootAt < Math.max(80, gunStats.cooldownMs - 25)) return;
     p.lastShootAt = now;
 
-    const origin = {
-      x: finiteOr(payload.origin.x, p.state.x),
-      y: finiteOr(payload.origin.y, p.state.y + 1.32),
-      z: finiteOr(payload.origin.z, p.state.z),
-    };
+    // Sanity-clamp bullet origin close to Guard's authoritative position (anti-spoof)
+    const rawOx = finiteOr(payload.origin.x, p.state.x);
+    const rawOy = finiteOr(payload.origin.y, p.state.y + 1.42);
+    const rawOz = finiteOr(payload.origin.z, p.state.z);
+    const oxDiff = Math.hypot(rawOx - p.state.x, rawOz - p.state.z);
+    const origin =
+      oxDiff <= 3.0
+        ? { x: rawOx, y: Math.max(0.2, Math.min(6.0, rawOy)), z: rawOz }
+        : { x: p.state.x, y: p.state.y + 1.42, z: p.state.z };
+
     const dx = finiteOr(payload.dir.x, 0);
-    const dy = finiteOr(payload.dir.y, -0.02);
+    const dy = finiteOr(payload.dir.y, 0);
     const dz = finiteOr(payload.dir.z, 1);
     const len = Math.hypot(dx, dy, dz) || 1;
     const dir = { x: dx / len, y: dy / len, z: dz / len };
@@ -1977,9 +2027,11 @@ export class GameRoom {
       vx: dir.x * speed,
       vy: dir.y * speed,
       vz: dir.z * speed,
-      rawDamage: gunStats.rawDamage,
+      bodyDamage: gunStats.bodyDamage,
+      headDamage: gunStats.headDamage,
+      isPlayerFpsGun: true,
       age: 0,
-      maxAge: 1.65,
+      maxAge: 1.45,
     });
 
     socket.to(this.socketRoomName).emit('combat:shot', {

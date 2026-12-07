@@ -170,6 +170,7 @@ export interface RemoteShotPayload {
 
 export interface PvpHitPayload {
   source: 'gun' | 'dog';
+  isHeadshot?: boolean;
   attackerSocketId: string;
   attackerName: string;
   victimSocketId: string;

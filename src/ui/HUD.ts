@@ -181,6 +181,14 @@ export class HUD {
   private readonly exhaustedBadgeEl: HTMLElement;
 
   private readonly crosshairEl: HTMLElement;
+  private readonly crosshairDotEl: HTMLElement;
+  private readonly fpsCrosshairEl: HTMLElement;
+  private readonly fpsTickTopEl: HTMLElement;
+  private readonly fpsTickBottomEl: HTMLElement;
+  private readonly fpsTickLeftEl: HTMLElement;
+  private readonly fpsTickRightEl: HTMLElement;
+  private readonly hitmarkerEl: HTMLElement;
+  private readonly hitmarkerLabelEl: HTMLElement;
   private readonly controlsBarEl: HTMLElement;
   private readonly toastStackEl: HTMLElement;
   private readonly deathBannerEl: HTMLElement;
@@ -195,6 +203,10 @@ export class HUD {
   private deathBannerTimer = 0;
   private barkFlashTimer = 0;
   private shopBlockedTimer = 0;
+  private crosshairKick = 0;
+  private hitmarkerTimer = 0;
+  private hitmarkerIsHeadshot = false;
+  private guardAdsActive = false;
 
   // Minimap coordinate mapping dynamically synced to 4x4 wilderness (-78..78m)
   private readonly mapSize = 176;
@@ -409,6 +421,14 @@ export class HUD {
     this.exhaustedBadgeEl = document.getElementById('hud-exhausted-badge')!;
 
     this.crosshairEl = document.getElementById('hud-crosshair')!;
+    this.crosshairDotEl = document.getElementById('hud-crosshair-dot')!;
+    this.fpsCrosshairEl = document.getElementById('hud-fps-crosshair')!;
+    this.fpsTickTopEl = document.getElementById('hud-fps-top')!;
+    this.fpsTickBottomEl = document.getElementById('hud-fps-bottom')!;
+    this.fpsTickLeftEl = document.getElementById('hud-fps-left')!;
+    this.fpsTickRightEl = document.getElementById('hud-fps-right')!;
+    this.hitmarkerEl = document.getElementById('hud-hitmarker')!;
+    this.hitmarkerLabelEl = document.getElementById('hud-hitmarker-label')!;
     this.controlsBarEl = document.getElementById('hud-controls-bar')!;
     this.toastStackEl = document.getElementById('hud-toast-stack')!;
     this.deathBannerEl = document.getElementById('hud-death-banner')!;
@@ -510,10 +530,12 @@ export class HUD {
       ? `
           <span><kbd class="px-1.5 py-0.5 rounded bg-white/15 text-sky-200 font-semibold">WASD</kbd> Tuần tra</span>
           <span><kbd class="px-1.5 py-0.5 rounded bg-white/15 text-sky-200 font-semibold">Shift</kbd> Chạy</span>
-          <span><kbd class="px-1.5 py-0.5 rounded bg-white/15 text-sky-300 font-semibold">Space</kbd> Nhảy rào</span>
-          <span><kbd class="px-1.5 py-0.5 rounded bg-white/15 text-cyan-200 font-semibold">F</kbd> Đèn pin</span>
-          <span><kbd class="px-1.5 py-0.5 rounded bg-white/15 text-rose-300 font-semibold">Click / Q</kbd> Bắn</span>
-          <span><kbd class="px-1.5 py-0.5 rounded bg-white/15 text-amber-200 font-semibold">B</kbd> Cửa hàng</span>
+          <span><kbd class="px-1.5 py-0.5 rounded bg-white/15 text-sky-300 font-semibold">Space</kbd> Nhảy</span>
+          <span><kbd class="px-1.5 py-0.5 rounded bg-white/15 text-cyan-200 font-semibold">F</kbd> Đèn 76m</span>
+          <span><kbd class="px-1.5 py-0.5 rounded bg-white/15 text-rose-300 font-semibold">Giữ Click/Q</kbd> Sấy FPS</span>
+          <span><kbd class="px-1.5 py-0.5 rounded bg-white/15 text-cyan-300 font-semibold">Chuột phải</kbd> Ngắm</span>
+          <span><kbd class="px-1.5 py-0.5 rounded bg-white/15 text-sky-200 font-semibold">Cuộn</kbd> Góc nhìn 1/3</span>
+          <span><kbd class="px-1.5 py-0.5 rounded bg-white/15 text-amber-200 font-semibold">B</kbd> Shop</span>
           <span><kbd class="px-1.5 py-0.5 rounded bg-white/15 text-amber-300 font-semibold">T</kbd> Emoji</span>
           <span id="hud-mouse-hint"><kbd class="px-1.5 py-0.5 rounded bg-white/15 text-amber-200 font-semibold">Ctrl</kbd> Ghim chuột</span>
           <span><kbd class="px-1.5 py-0.5 rounded bg-white/15 text-rose-200 font-semibold">ESC</kbd> Menu</span>
@@ -541,12 +563,42 @@ export class HUD {
   public updateGuardProfile(profile: GuardProfile): void {
     this.guardProfile = profile;
     const fl = profile.upgrades.flashlightLevel;
-    const range = 36 + fl * 8;
+    const range = 76 + fl * 4;
+    const gunLvl = profile.upgrades.gunLevel;
+    const rps = (1000 / (155 - Math.max(0, Math.min(5, gunLvl)) * 11)).toFixed(1);
     this.guardFlashStatEl.textContent = `Lv.${fl} (${range}m)`;
     this.guardDogStatEl.textContent = profile.upgrades.hasDog
       ? `✓ Lv.${profile.upgrades.dogLevel}`
       : 'Chưa có';
-    this.guardGunStatEl.textContent = `Lv.${profile.upgrades.gunLevel}`;
+    this.guardGunStatEl.textContent = `Lv.${gunLvl} (${rps}/s)`;
+  }
+
+  public setGuardAdsState(isAds: boolean): void {
+    this.guardAdsActive = isAds;
+  }
+
+  public triggerFpsCrosshairKick(): void {
+    this.crosshairKick = Math.min(1, this.crosshairKick + 0.55);
+  }
+
+  public triggerHitmarker(isHeadshot: boolean, damage: number): void {
+    this.hitmarkerIsHeadshot = isHeadshot;
+    this.hitmarkerTimer = isHeadshot ? 0.34 : 0.18;
+    this.hitmarkerEl.style.opacity = '1';
+    this.hitmarkerEl.style.color = isHeadshot ? '#facc15' : '#ffffff';
+    this.hitmarkerEl.style.filter = isHeadshot
+      ? 'drop-shadow(0 0 8px rgba(239,68,68,0.95))'
+      : 'drop-shadow(0 0 4px rgba(0,0,0,0.95))';
+    this.hitmarkerEl.style.transform = isHeadshot
+      ? 'translate(-50%, -50%) scale(1.28)'
+      : 'translate(-50%, -50%) scale(1.0)';
+    this.hitmarkerLabelEl.textContent = isHeadshot
+      ? `💀 HEADSHOT -${damage}`
+      : `-${damage}`;
+    this.hitmarkerLabelEl.className = isHeadshot
+      ? 'fixed top-[calc(50%+24px)] left-1/2 -translate-x-1/2 text-xs font-black tracking-wider text-amber-300 drop-shadow-[0_2px_6px_rgba(220,38,38,0.95)] whitespace-nowrap pointer-events-none'
+      : 'fixed top-[calc(50%+22px)] left-1/2 -translate-x-1/2 text-[11px] font-extrabold font-mono text-white/95 drop-shadow-[0_1px_4px_rgba(0,0,0,0.95)] whitespace-nowrap pointer-events-none';
+    this.hitmarkerLabelEl.style.opacity = '1';
   }
 
   private buildTemplate(): string {
@@ -709,15 +761,15 @@ export class HUD {
           <div id="hud-guard-gear-section" class="hidden mt-2 pt-2 border-t border-white/10 space-y-1 text-[11px] text-sky-100/85">
             <div class="flex items-center justify-between">
               <span class="text-white/60">🔦 Đèn pin xanh</span>
-              <strong id="hud-guard-flash-stat" class="font-mono text-sky-300">Lv.0 (36m)</strong>
+              <strong id="hud-guard-flash-stat" class="font-mono text-sky-300">Lv.0 (76m)</strong>
             </div>
             <div class="flex items-center justify-between">
               <span class="text-white/60">🐕 Chó tuần tra</span>
               <strong id="hud-guard-dog-stat" class="font-mono text-white/65">Chưa có</strong>
             </div>
             <div class="flex items-center justify-between">
-              <span class="text-white/60">🔫 Súng bảo vệ</span>
-              <strong id="hud-guard-gun-stat" class="font-mono text-cyan-200">Lv.0</strong>
+              <span class="text-white/60">🔫 Súng FPS</span>
+              <strong id="hud-guard-gun-stat" class="font-mono text-cyan-200">Lv.0 (6.5/s)</strong>
             </div>
           </div>
         </div>
@@ -914,8 +966,33 @@ export class HUD {
         </div>
       </div>
 
-      <!-- Center Subtle Crosshair -->
-      <div id="hud-crosshair" class="fixed top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 w-1.5 h-1.5 rounded-full bg-white/80 shadow-[0_0_6px_rgba(0,0,0,0.8)] opacity-0 transition-opacity duration-150"></div>
+      <!-- Center Crosshair (Thief subtle dot / Guard Pro FPS 4-line Reticle + Hitmarker X + Headshot Flash) -->
+      <div id="hud-crosshair" class="pointer-events-none fixed top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 opacity-0 transition-opacity duration-100">
+        <!-- Thief simple center dot -->
+        <div id="hud-crosshair-dot" class="w-1.5 h-1.5 rounded-full bg-white/80 shadow-[0_0_6px_rgba(0,0,0,0.85)]"></div>
+        <!-- Guard FPS 4-line precision reticle -->
+        <div id="hud-fps-crosshair" class="hidden relative w-0 h-0">
+          <div class="absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 w-[3px] h-[3px] rounded-full bg-cyan-300 shadow-[0_0_4px_#000,0_0_6px_rgba(34,211,238,0.9)]"></div>
+          <div id="hud-fps-top" class="absolute left-1/2 -translate-x-1/2 w-[2px] h-[8px] rounded-full bg-white shadow-[0_0_3px_#000]" style="bottom: 6px;"></div>
+          <div id="hud-fps-bottom" class="absolute left-1/2 -translate-x-1/2 w-[2px] h-[8px] rounded-full bg-white shadow-[0_0_3px_#000]" style="top: 6px;"></div>
+          <div id="hud-fps-left" class="absolute top-1/2 -translate-y-1/2 h-[2px] w-[8px] rounded-full bg-white shadow-[0_0_3px_#000]" style="right: 6px;"></div>
+          <div id="hud-fps-right" class="absolute top-1/2 -translate-y-1/2 h-[2px] w-[8px] rounded-full bg-white shadow-[0_0_3px_#000]" style="left: 6px;"></div>
+        </div>
+      </div>
+
+      <!-- FPS Hitmarker X & Headshot Damage Indicator -->
+      <div
+        id="hud-hitmarker"
+        class="pointer-events-none fixed top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 opacity-0 transition-opacity duration-75"
+      >
+        <svg width="28" height="28" viewBox="0 0 28 28" fill="none">
+          <line x1="4" y1="4" x2="10" y2="10" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" />
+          <line x1="24" y1="4" x2="18" y2="10" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" />
+          <line x1="4" y1="24" x2="10" y2="18" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" />
+          <line x1="24" y1="24" x2="18" y2="18" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" />
+        </svg>
+      </div>
+      <div id="hud-hitmarker-label" class="pointer-events-none fixed top-[calc(50%+24px)] left-1/2 -translate-x-1/2 opacity-0"></div>
 
       <!-- Bottom-Center: Buyer Prompt / Harvest Prompt + HP & Stamina + Controls -->
       <div class="fixed bottom-3 sm:bottom-4 left-1/2 -translate-x-1/2 flex flex-col items-center gap-1.5 sm:gap-2 w-[calc(100%-290px)] min-w-[180px] sm:w-full max-w-2xl px-1 sm:px-4">
@@ -1539,8 +1616,35 @@ export class HUD {
         : 'w-full flex items-center justify-center gap-1 py-1 px-2 rounded-lg bg-white/5 border border-white/15 text-[11px] font-sans font-semibold text-white/55 whitespace-nowrap';
     }
 
+    // Guard always sees FPS precision reticle during gameplay; Thief sees dot when pointer-locked
+    const canShowReticle = !shopOpen && !this.emoteWheel.isOpen();
+    this.crosshairDotEl.classList.toggle('hidden', isGuard);
+    this.fpsCrosshairEl.classList.toggle('hidden', !isGuard);
     this.crosshairEl.style.opacity =
-      telemetry.pointerLocked && !shopOpen && !this.emoteWheel.isOpen() ? '1' : '0';
+      canShowReticle && (isGuard || telemetry.pointerLocked) ? '1' : '0';
+
+    if (this.crosshairKick > 0) {
+      this.crosshairKick = Math.max(0, this.crosshairKick - dt * 5.2);
+    }
+    if (isGuard) {
+      const baseGap = this.guardAdsActive ? 3.5 : 6.5;
+      const gapPx = (baseGap + this.crosshairKick * 6.5).toFixed(1);
+      this.fpsTickTopEl.style.bottom = `${gapPx}px`;
+      this.fpsTickBottomEl.style.top = `${gapPx}px`;
+      this.fpsTickLeftEl.style.right = `${gapPx}px`;
+      this.fpsTickRightEl.style.left = `${gapPx}px`;
+    }
+
+    if (this.hitmarkerTimer > 0) {
+      this.hitmarkerTimer = Math.max(0, this.hitmarkerTimer - dt);
+      const maxDur = this.hitmarkerIsHeadshot ? 0.34 : 0.18;
+      const op = String(Math.min(1, this.hitmarkerTimer / (maxDur * 0.55)));
+      this.hitmarkerEl.style.opacity = op;
+      this.hitmarkerLabelEl.style.opacity = op;
+    } else if (this.hitmarkerEl.style.opacity !== '0') {
+      this.hitmarkerEl.style.opacity = '0';
+      this.hitmarkerLabelEl.style.opacity = '0';
+    }
     if (this.lastPointerLocked !== telemetry.pointerLocked) {
       this.lastPointerLocked = telemetry.pointerLocked;
       const mouseHint = document.getElementById('hud-mouse-hint');

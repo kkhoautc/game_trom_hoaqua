@@ -273,6 +273,108 @@ export class AudioSynth {
   }
 
   // =========================================================================
+  // 2b. SÚNG LIÊN THANH FPS (BẢO VỆ) — Nhanh, gọn, uy lực, đỡ chói khi sấy
+  // =========================================================================
+  public playFpsRifleShot(): void {
+    const r = this.ready();
+    if (!r || !this.noiseBuffer) return;
+
+    const { ctx, out } = r;
+    const t = ctx.currentTime + 0.003;
+    const jitter = 0.94 + Math.random() * 0.12;
+
+    // Tight snappy crack burst (75ms decay for rapid-fire clarity)
+    const noise = ctx.createBufferSource();
+    noise.buffer = this.noiseBuffer;
+
+    const crackFilter = ctx.createBiquadFilter();
+    crackFilter.type = 'bandpass';
+    crackFilter.frequency.setValueAtTime(2400 * jitter, t);
+    crackFilter.frequency.exponentialRampToValueAtTime(620 * jitter, t + 0.075);
+    crackFilter.Q.value = 1.05;
+
+    const noiseGain = ctx.createGain();
+    noiseGain.gain.setValueAtTime(0.0001, t);
+    noiseGain.gain.linearRampToValueAtTime(0.42, t + 0.003);
+    noiseGain.gain.exponentialRampToValueAtTime(0.001, t + 0.078);
+
+    noise.connect(crackFilter);
+    crackFilter.connect(noiseGain);
+    noiseGain.connect(out);
+    noise.start(t);
+    noise.stop(t + 0.088);
+
+    // Compact mechanical punch 175Hz -> 48Hz
+    const punch = ctx.createOscillator();
+    punch.type = 'triangle';
+    punch.frequency.setValueAtTime(175 * jitter, t);
+    punch.frequency.exponentialRampToValueAtTime(48, t + 0.068);
+
+    const punchGain = ctx.createGain();
+    punchGain.gain.setValueAtTime(0.0001, t);
+    punchGain.gain.linearRampToValueAtTime(0.36, t + 0.004);
+    punchGain.gain.exponentialRampToValueAtTime(0.001, t + 0.072);
+
+    punch.connect(punchGain);
+    punchGain.connect(out);
+    punch.start(t);
+    punch.stop(t + 0.082);
+  }
+
+  // =========================================================================
+  // 2c. HITMARKER FPS — Tích nhẹ khi trúng thân, "DING!" kim loại khi Headshot!
+  // =========================================================================
+  public playHitmarker(isHeadshot: boolean): void {
+    const r = this.ready();
+    if (!r) return;
+
+    const { ctx, out } = r;
+    const t = ctx.currentTime + 0.002;
+
+    if (isHeadshot) {
+      // Crisp metallic headshot DING! (two high harmonic tones + sharp attack)
+      const tones = [
+        { freq: 1860, dur: 0.19, gain: 0.36, type: 'triangle' as OscillatorType },
+        { freq: 2790, dur: 0.16, gain: 0.28, type: 'sine' as OscillatorType },
+        { freq: 930, dur: 0.06, gain: 0.24, type: 'square' as OscillatorType },
+      ];
+      for (const tone of tones) {
+        const osc = ctx.createOscillator();
+        osc.type = tone.type;
+        osc.frequency.setValueAtTime(tone.freq, t);
+        osc.frequency.exponentialRampToValueAtTime(tone.freq * 0.94, t + tone.dur);
+
+        const g = ctx.createGain();
+        g.gain.setValueAtTime(0.0001, t);
+        g.gain.linearRampToValueAtTime(tone.gain, t + 0.004);
+        g.gain.exponentialRampToValueAtTime(0.001, t + tone.dur);
+
+        osc.connect(g);
+        g.connect(out);
+        osc.start(t);
+        osc.stop(t + tone.dur + 0.015);
+      }
+      return;
+    }
+
+    // Crisp body hitmarker tick
+    const tick = ctx.createOscillator();
+    tick.type = 'triangle';
+    tick.frequency.setValueAtTime(1480, t);
+    tick.frequency.exponentialRampToValueAtTime(760, t + 0.032);
+
+    const g = ctx.createGain();
+    g.gain.setValueAtTime(0.0001, t);
+    g.gain.linearRampToValueAtTime(0.24, t + 0.003);
+    g.gain.exponentialRampToValueAtTime(0.001, t + 0.035);
+
+    tick.connect(g);
+    g.connect(out);
+    tick.start(t);
+    tick.stop(t + 0.042);
+  }
+
+  // =========================================================================
   // 3. TIẾNG HÁI ĐỒ — Âm pop ngắn gọn + tiếng lá sột soạt nhẹ
   // =========================================================================
   public playHarvest(): void {

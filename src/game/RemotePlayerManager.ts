@@ -94,7 +94,7 @@ export class RemotePlayerManager {
     this.scene.add(this.rootGroup);
     this.unitBeamGeo = this.createUnitVolumetricBeamGeometry();
     this.initLightPool(2);
-    this.initBulletPool(20);
+    this.initBulletPool(40);
   }
 
   private createUnitVolumetricBeamGeometry(): THREE.BufferGeometry {
@@ -712,8 +712,8 @@ export class RemotePlayerManager {
     spot.position.set(lx, ly, lz);
     spot.target.position.set(lx + sinY * 14, agent.currentPos.y + 0.55, lz + cosY * 14);
     spot.target.updateMatrixWorld();
-    spot.distance = Math.min(78, agent.state.flashlightRange);
-    spot.angle = Math.min(Math.PI / 4, agent.state.flashlightHalfAngle);
+    spot.distance = Math.min(98, agent.state.flashlightRange);
+    spot.angle = Math.min(0.78, agent.state.flashlightHalfAngle);
     spot.color.setHex(agent.role === 'guard' ? 0x93c5fd : 0xffeac2);
     spot.intensity = agent.role === 'guard' ? 42 : 34;
   }

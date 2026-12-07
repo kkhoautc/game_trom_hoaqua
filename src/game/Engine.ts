@@ -81,34 +81,45 @@ export class Engine {
     window.addEventListener('resize', this.handleResize);
   }
 
+  private guardVisionBoost = false;
+
   public setBloodMoonMode(active: boolean): void {
     if (this.bloodMoonActive === active) return;
     this.bloodMoonActive = active;
-    const bgHex = active ? 0x19050b : 0x020408;
+    this.applyAtmosphereLighting();
+  }
+
+  private applyAtmosphereLighting(): void {
+    const bgHex = this.bloodMoonActive ? 0x19050b : 0x020408;
     (this.scene.background as THREE.Color).setHex(bgHex);
     if (this.scene.fog instanceof THREE.Fog) {
       this.scene.fog.color.setHex(bgHex);
     }
-    if (active) {
+    if (this.bloodMoonActive) {
       this.hemiLight.color.setHex(0x881337);
       this.hemiLight.groundColor.setHex(0x1f050a);
-      this.hemiLight.intensity = 0.16;
+      this.hemiLight.intensity = this.guardVisionBoost ? 0.22 : 0.16;
     } else {
-      this.hemiLight.color.setHex(0x1b2942);
+      this.hemiLight.color.setHex(this.guardVisionBoost ? 0x2b436b : 0x1b2942);
       this.hemiLight.groundColor.setHex(0x05070c);
-      this.hemiLight.intensity = 0.07;
+      this.hemiLight.intensity = this.guardVisionBoost ? 0.16 : 0.07;
     }
   }
 
   /**
-   * Adjusts night fog & camera far plane dynamically (e.g. when a Guard upgrades
-   * their flashlight from 36m up to 76m so the extended beam isn't clipped by fog).
+   * Adjusts night fog, ambient contrast & camera far plane dynamically.
+   * Guard starts with MAX 76m+ visibility right from match start!
    */
   public setNightVisibilityRange(flashlightRange: number): void {
-    const fogFar = Math.max(44, flashlightRange + 10);
-    const camFar = fogFar + 14;
+    const isGuardMaxVision = flashlightRange >= 70;
+    if (this.guardVisionBoost !== isGuardMaxVision) {
+      this.guardVisionBoost = isGuardMaxVision;
+      this.applyAtmosphereLighting();
+    }
+    const fogFar = Math.max(44, flashlightRange + 14);
+    const camFar = fogFar + 18;
     if (this.scene.fog instanceof THREE.Fog) {
-      this.scene.fog.near = 6;
+      this.scene.fog.near = isGuardMaxVision ? 14 : 6;
       this.scene.fog.far = fogFar;
     }
     if (Math.abs(this.camera.far - camFar) > 0.5) {

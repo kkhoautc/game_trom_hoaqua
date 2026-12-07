@@ -819,6 +819,15 @@ export class TacticalManager {
     return best;
   }
 
+  /** Returns active Decoy Clone 3D positions so Guard FPS crosshair resolves parallax cleanly on clones too. */
+  public getCloneAimTargets(): Array<{ x: number; y: number; z: number }> {
+    const out: Array<{ x: number; y: number; z: number }> = [];
+    for (const c of this.clones.values()) {
+      out.push({ x: c.currentPos.x, y: c.currentPos.y, z: c.currentPos.z });
+    }
+    return out;
+  }
+
   /** Clones show up on Guard Minimap EXACTLY like a real Thief with flashlight ON! */
   public getCloneMinimapSnapshots(): RemotePlayerMinimapSnapshot[] {
     const out: RemotePlayerMinimapSnapshot[] = [];

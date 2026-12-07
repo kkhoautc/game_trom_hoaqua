@@ -185,13 +185,13 @@ export class ShopModal {
     const u = profile.upgrades;
     const money = profile.money;
 
-    // 1. Flashlight Upgrade Card (Lv 0 -> 5: 36m/22° -> 76m/32°)
+    // 1. Flashlight Upgrade Card (Starts MAX 76m/32° right at Lv 0 -> 96m/42°!)
     const flLvl = u.flashlightLevel;
     const flMax = flLvl >= 5;
     const flCost = flMax ? null : GUARD_FLASHLIGHT_COSTS[flLvl];
     const flCanAfford = flCost !== null && money >= flCost && !this.isBusy;
-    const flCurText = `${36 + flLvl * 8}m · ${22 + flLvl * 2}°`;
-    const flNextText = flMax ? 'MAX' : `${36 + (flLvl + 1) * 8}m · ${22 + (flLvl + 1) * 2}°`;
+    const flCurText = `${76 + flLvl * 4}m · ${32 + flLvl * 2}°`;
+    const flNextText = flMax ? 'MAX' : `${76 + (flLvl + 1) * 4}m · ${32 + (flLvl + 1) * 2}°`;
 
     // 2. Guard Dog Buy / Upgrade Card ($150 unlock -> Lv 1..5)
     const hasDog = u.hasDog;
@@ -217,13 +217,17 @@ export class ShopModal {
     const bootsCost = bootsMax ? null : GUARD_BOOTS_COSTS[bootsLvl];
     const bootsCanAfford = bootsCost !== null && money >= bootsCost && !this.isBusy;
 
-    // 4. Patrol Gun Card (Lv 0 -> 5)
+    // 4. FPS Rapid-Fire Rifle Card (Lv 0 -> 5: 6.5->10 viên/s, Body 8->11 HP, Headshot 3x 24->33 HP!)
     const gunLvl = u.gunLevel;
     const gunMax = gunLvl >= 5;
     const gunCost = gunMax ? null : GUARD_GUN_COSTS[gunLvl];
     const gunCanAfford = gunCost !== null && money >= gunCost && !this.isBusy;
-    const gunCdCur = Math.max(0.75, 1.2 - gunLvl * 0.09).toFixed(2);
-    const gunCdNext = gunMax ? 'MAX' : Math.max(0.75, 1.2 - (gunLvl + 1) * 0.09).toFixed(2);
+    const gunBodyCur = 8 + Math.floor((gunLvl + 1) / 2);
+    const gunHeadCur = gunBodyCur * 3;
+    const gunRpsCur = (1000 / (155 - gunLvl * 11)).toFixed(1);
+    const gunBodyNext = gunMax ? gunBodyCur : 8 + Math.floor((gunLvl + 2) / 2);
+    const gunHeadNext = gunBodyNext * 3;
+    const gunRpsNext = gunMax ? 'MAX' : (1000 / (155 - (gunLvl + 1) * 11)).toFixed(1);
 
     const makePips = (lvl: number, max = 5) =>
       Array.from({ length: max }, (_, idx) => {
@@ -288,7 +292,7 @@ export class ShopModal {
               <div class="font-mono font-extrabold text-base text-amber-300">$${profile.stats.totalEarned}</div>
             </div>
             <div class="rounded-xl bg-sky-500/10 border border-sky-400/25 px-3 py-2 text-[10px] text-sky-100/85 leading-snug">
-              <div>💰 Trúng: <strong class="text-amber-300">+$15</strong> · Hạ gục: <strong class="text-emerald-300">+$80 + 50%</strong></div>
+              <div>💰 Thân: <strong class="text-sky-200">+$5</strong> · 💀 Đầu: <strong class="text-amber-300">+$15</strong> · Hạ: <strong class="text-emerald-300">+$80</strong></div>
               <div class="mt-0.5">🚶 Tuần tra: <strong class="text-sky-300">+$10 / 25s</strong></div>
             </div>
           </div>
@@ -310,7 +314,7 @@ export class ShopModal {
                 </div>
                 <div class="flex items-center gap-1 mt-2">${makePips(flLvl)}</div>
                 <p class="text-xs text-white/65 mt-2 leading-relaxed">
-                  Tăng khoảng cách chiếu sáng xuyên sương đêm (<strong class="text-sky-200">36m → 76m</strong>) và mở rộng góc quét (<strong class="text-sky-200">22° → 32°</strong>).
+                  Đầu trận đã mở sẵn <strong class="text-emerald-300">đèn MAX 76m · 32°</strong> như Bot! Nâng thêm để siêu chiếu xa xuyên màn đêm (<strong class="text-sky-200">76m → 96m</strong>, góc <strong class="text-sky-200">32° → 42°</strong>).
                 </p>
               </div>
               <div class="flex items-center justify-between gap-2 pt-2.5 border-t border-white/10">
@@ -432,27 +436,27 @@ export class ShopModal {
               </div>
             </div>
 
-            <!-- CARD 4: PATROL GUN -->
+            <!-- CARD 4: FPS RAPID-FIRE RIFLE -->
             <div class="rounded-2xl bg-white/5 border border-white/15 p-4 flex flex-col justify-between gap-3">
               <div>
                 <div class="flex items-start justify-between gap-2">
                   <div class="flex items-center gap-2.5">
                     <span class="text-2xl leading-none">🔫</span>
                     <div>
-                      <div class="text-sm font-extrabold text-sky-100">Nâng Cấp Súng Tuần Tra</div>
+                      <div class="text-sm font-extrabold text-sky-100">Súng Liên Thanh FPS</div>
                       <div class="text-[11px] text-white/55 font-mono">Cấp ${gunLvl} / 5</div>
                     </div>
                   </div>
-                  <span class="text-[11px] font-mono px-2 py-0.5 rounded bg-white/10 text-cyan-200">${gunCdCur}s · ${34 + gunLvl * 4}m/s</span>
+                  <span class="text-[11px] font-mono px-2 py-0.5 rounded bg-white/10 text-cyan-200">${gunRpsCur}/s · Thân ${gunBodyCur} · 💀 ${gunHeadCur}</span>
                 </div>
                 <div class="flex items-center gap-1 mt-2">${makePips(gunLvl)}</div>
                 <p class="text-xs text-white/65 mt-2 leading-relaxed">
-                  Giảm hồi chiêu bắn (<strong class="text-cyan-200">1.20s → 0.75s</strong>) và tăng tốc độ bay tia đạn (<strong class="text-cyan-200">34 → 54 m/s</strong>).
+                  Bắn liên thanh tốc độ cao (<strong class="text-cyan-200">6.5 → 10.0 viên/s</strong>, tốc đạn <strong class="text-cyan-200">56 → 76 m/s</strong>). Trúng thân <strong class="text-sky-200">${gunBodyCur} HP</strong>, bắn vào <strong class="text-amber-300">ĐẦU x3 (${gunHeadCur} HP)</strong>!
                 </p>
               </div>
               <div class="flex items-center justify-between gap-2 pt-2.5 border-t border-white/10">
                 <div class="text-[11px] font-mono text-white/70">
-                  ${gunMax ? '<span class="text-emerald-300 font-bold">Đã tối đa</span>' : `Kế: <span class="text-cyan-300 font-bold">${gunCdNext}s · ${34 + (gunLvl + 1) * 4}m/s</span>`}
+                  ${gunMax ? '<span class="text-emerald-300 font-bold">Đã tối đa</span>' : `Kế: <span class="text-cyan-300 font-bold">${gunRpsNext}/s · Thân ${gunBodyNext} · 💀 ${gunHeadNext}</span>`}
                 </div>
                 <button
                   type="button"

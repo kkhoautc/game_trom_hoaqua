@@ -1,4 +1,5 @@
 import './style.css';
+import * as THREE from 'three';
 import { AudioSynth } from './game/AudioSynth';
 import { Engine } from './game/Engine';
 import { GameState } from './game/GameState';
@@ -582,7 +583,70 @@ function bootstrap(): void {
     },
   });
 
-  // 7. Spawn Low-Poly 3rd-person Player (Thief or Playable Guard)
+  const guardAimOutVec = new THREE.Vector3();
+
+  /**
+   * Resolves the EXACT 3D point under the Guard's center FPS crosshair ray
+   * (zero parallax on Thief heads, torsos, decoy clones, or ground plane).
+   */
+  const resolveGuardAimPoint = (
+    rayOrigin: THREE.Vector3,
+    rayDir: THREE.Vector3
+  ): THREE.Vector3 => {
+    let bestT = 68;
+
+    const testSphere = (cx: number, cy: number, cz: number, r: number) => {
+      const ocx = rayOrigin.x - cx;
+      const ocy = rayOrigin.y - cy;
+      const ocz = rayOrigin.z - cz;
+      const b = ocx * rayDir.x + ocy * rayDir.y + ocz * rayDir.z;
+      const c = ocx * ocx + ocy * ocy + ocz * ocz - r * r;
+      const disc = b * b - c;
+      if (disc < 0) return;
+      const tHit = -b - Math.sqrt(disc);
+      if (tHit > 0.55 && tHit < bestT) {
+        bestT = tHit;
+      }
+    };
+
+    const testHumanoid = (x: number, y: number, z: number) => {
+      // Head sphere (matches server Head hitbox relY 1.26..1.92, r=0.48)
+      testSphere(x, y + 1.56, z, 0.45);
+      // Upper & lower torso spheres
+      testSphere(x, y + 0.96, z, 0.54);
+      testSphere(x, y + 0.44, z, 0.48);
+    };
+
+    if (isOnlineConnected) {
+      const humanThieves = remotePlayerManager.getRemoteThiefTargets();
+      for (let i = 0; i < humanThieves.length; i++) {
+        const t = humanThieves[i];
+        testHumanoid(t.x, t.y, t.z);
+      }
+      const botThieves = onlineBotManager.getBotThiefTargets();
+      for (let i = 0; i < botThieves.length; i++) {
+        const t = botThieves[i];
+        testHumanoid(t.x, t.y, t.z);
+      }
+    }
+    const clones = tacticalManager.getCloneAimTargets();
+    for (let i = 0; i < clones.length; i++) {
+      const cl = clones[i];
+      testHumanoid(cl.x, cl.y, cl.z);
+    }
+
+    // Fallback ground plane intersection if aiming downward with no thief under crosshair
+    if (bestT >= 67.9 && rayDir.y < -0.005) {
+      const tGround = -rayOrigin.y / rayDir.y;
+      if (tGround > 1.2 && tGround < bestT) {
+        bestT = tGround;
+      }
+    }
+
+    return guardAimOutVec.copy(rayOrigin).addScaledVector(rayDir, bestT);
+  };
+
+  // 7. Spawn Low-Poly 3rd-person / Guard FPS Player (Thief or Playable Guard)
   player = new Player(
     engine.scene,
     engine.camera,
@@ -590,6 +654,7 @@ function bootstrap(): void {
     world,
     gameState,
     {
+      resolveGuardAimPoint,
       onFootstep: (isSprinting) => {
         audio.playFootstep(isSprinting);
       },
@@ -674,7 +739,8 @@ function bootstrap(): void {
         }
       },
       onGuardShoot: (origin, dir, speed) => {
-        audio.playGunshot();
+        audio.playFpsRifleShot();
+        hud.triggerFpsCrosshairKick();
         if (isOnlineConnected) {
           socketClient.emitShoot(origin, dir, speed);
         }
@@ -894,7 +960,7 @@ function bootstrap(): void {
         );
       } else if (payload.role === 'guard') {
         hud.pushToast(
-          `🔦 [${payload.user.username}] Phòng ${payload.roomCode} • Phe Bảo Vệ · ${rosterInfo}`,
+          `🔦 [${payload.user.username}] Phe Bảo Vệ • Đèn MAX 76m sẵn sàng! Bấm [Ctrl] ghim chuột FPS → Giữ Click/Q sấy nhanh, Chuột phải ngắm, bắn ĐẦU x3 sát thương!`,
           'info'
         );
       } else {
@@ -972,18 +1038,21 @@ function bootstrap(): void {
         shot.origin.z - player.position.z
       );
       if (d <= 55) {
-        audio.playGunshot();
+        audio.playFpsRifleShot();
       }
     },
     onPvpHit: (hit) => {
       const selfId = socketClient.getSelfSocketId();
+      const isHeadshot = Boolean(hit.isHeadshot);
       if (hit.victimSocketId === selfId) {
         lastDamageSource =
           hit.source === 'dog'
             ? `Chó của ${hit.attackerName} cắn!`
-            : `Bảo Vệ ${hit.attackerName} bắn!`;
+            : isHeadshot
+              ? `💀 Bảo Vệ ${hit.attackerName} bắn HEADSHOT!`
+              : `Bảo Vệ ${hit.attackerName} bắn!`;
         if (hit.source === 'gun') {
-          audio.playGunshot();
+          audio.playFpsRifleShot();
         } else {
           audio.playDogBarkAlert();
         }
@@ -1001,15 +1070,24 @@ function bootstrap(): void {
         activeGuardProfile = hit.guardProfile;
         hud.updateGuardProfile(hit.guardProfile);
         shopModal.updateGuardProfile(hit.guardProfile);
-        audio.playCashRegister();
+        hud.triggerHitmarker(isHeadshot, hit.appliedDamage);
+        audio.playHitmarker(isHeadshot);
         if (hit.killed) {
+          audio.playCashRegister();
           hud.pushToast(
-            `🎯 Hạ gục ${hit.victimName}! Thưởng nóng +$${hit.totalGuardReward} ($15 trúng + $80 + $${hit.droppedValue} chiến lợi phẩm)!`,
+            isHeadshot
+              ? `💀 HEADSHOT HẠ GỤC ${hit.victimName}! Thưởng +$${hit.totalGuardReward} (+$${hit.hitReward} đầu + $${hit.killBonus} + $${hit.droppedValue} đồ)!`
+              : `🎯 Hạ gục ${hit.victimName}! Thưởng nóng +$${hit.totalGuardReward} (+$${hit.hitReward} + $${hit.killBonus} + $${hit.droppedValue} chiến lợi phẩm)!`,
             'crop'
           );
-        } else {
+        } else if (isHeadshot) {
           hud.pushToast(
-            `💥 ${hit.source === 'dog' ? 'Chó cắn' : 'Bắn'} trúng ${hit.victimName} (-${hit.appliedDamage} HP)! +$${hit.hitReward}`,
+            `💀 HEADSHOT ${hit.victimName}! (-${hit.appliedDamage} HP · +$${hit.hitReward})`,
+            'crop'
+          );
+        } else if (hit.source === 'dog') {
+          hud.pushToast(
+            `🐺 Chó cắn trúng ${hit.victimName} (-${hit.appliedDamage} HP)! +$${hit.hitReward}`,
             'crop'
           );
         }
@@ -1756,6 +1834,7 @@ function bootstrap(): void {
           )
         : undefined;
 
+      hud.setGuardAdsState(player.isGuardAds());
       hud.update(
         hudDt,
         telemetry,

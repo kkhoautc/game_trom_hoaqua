@@ -51,6 +51,10 @@ export interface PlayerCallbacks {
     dir: { x: number; y: number; z: number },
     speed: number
   ) => void;
+  resolveGuardAimPoint?: (
+    rayOrigin: THREE.Vector3,
+    rayDir: THREE.Vector3
+  ) => THREE.Vector3 | null;
   onPointerLockChange?: (locked: boolean, byBrowserEscape: boolean) => void;
 }
 
@@ -142,18 +146,22 @@ export class Player {
   private readonly slashArcMat: THREE.MeshBasicMaterial;
   private readonly attackForwardVec = new THREE.Vector3();
 
-  // Guard ranged gun state (pooled fast cyan-white tracer bolts, zero per-shot allocations)
+  // Guard rapid-fire FPS rifle state (pooled fast cyan-white tracer bolts, zero per-shot allocations)
   private gunCooldown = 0;
-  private gunMaxCooldown = 1.2;
+  private gunMaxCooldown = 0.155;
   private gunAimTimer = 0;
+  private isGuardFiringHeld = false;
+  private isRightMouseAds = false;
   private readonly bulletRoot = new THREE.Group();
   private readonly localBullets: LocalGuardBullet[] = [];
   private readonly upAxis = new THREE.Vector3(0, 1, 0);
   private readonly bulletQuat = new THREE.Quaternion();
   private readonly shotDir = new THREE.Vector3();
   private readonly shotOrigin = new THREE.Vector3();
+  private readonly aimRayDir = new THREE.Vector3();
+  private readonly aimTargetPoint = new THREE.Vector3();
 
-  // Smooth Third-Person Orbit Camera state
+  // Smooth Third-Person (Thief) / Over-the-Shoulder FPS (Guard) Camera state
   private targetYaw = 0.14;
   private currentYaw = 0.14;
   private targetPitch = 0.2;
@@ -162,10 +170,15 @@ export class Player {
   private currentDistance = 7.4;
   private readonly minPitch = 0.14;
   private readonly maxPitch = 1.12;
+  private readonly guardMinPitch = -0.5; // -28.6° looking UP (headshots & jumping targets!)
+  private readonly guardMaxPitch = 0.85; // +48.7° looking DOWN
   private readonly minDistance = 4.6;
   private readonly maxDistance = 11.5;
+  private readonly guardMinDistance = 0.0; // Scroll all the way in = True First-Person FPS!
+  private readonly guardMaxDistance = 8.2;
   private readonly baseFov = 58;
   private readonly sprintFov = 64.5;
+  private readonly adsFov = 42;
 
   private readonly cameraLookTarget = new THREE.Vector3();
   private readonly desiredCameraPos = new THREE.Vector3();
@@ -305,7 +318,7 @@ export class Player {
     this.slashArcMesh.visible = false;
     this.rig.group.add(this.slashArcMesh);
 
-    this.initLocalBulletPool(12);
+    this.initLocalBulletPool(32);
     this.scene.add(this.bulletRoot);
 
     this.gltfProps = ProceduralAssets.createGltfWeaponProps();
@@ -440,17 +453,22 @@ export class Player {
     };
   }
 
+  public isGuardAds(): boolean {
+    return this.role === 'guard' && this.isRightMouseAds;
+  }
+
   public updateGuardUpgrades(guardUpgrades: GuardUpgrades): void {
     this.guardUpgrades = { ...guardUpgrades };
     if (this.role !== 'guard') return;
     const fl = this.guardUpgrades.flashlightLevel;
-    this.flashlightRange = 36 + fl * 8;
-    this.flashlightHalfAngle = THREE.MathUtils.degToRad(22 + fl * 2);
-    this.gunMaxCooldown = Math.max(0.75, 1.2 - this.guardUpgrades.gunLevel * 0.09);
-    this.flashlight.intensity = 112 + fl * 14;
+    // Guard starts at MAX 76m / 32° flashlight right at Lv.0 (upgrades scale up to 96m / 42°!)
+    this.flashlightRange = 76 + fl * 4;
+    this.flashlightHalfAngle = THREE.MathUtils.degToRad(32 + fl * 2);
+    this.gunMaxCooldown = (155 - Math.max(0, Math.min(5, this.guardUpgrades.gunLevel)) * 11) / 1000;
+    this.flashlight.intensity = 185 + fl * 15;
     this.flashlight.distance = this.flashlightRange;
     this.flashlight.angle = this.flashlightHalfAngle;
-    this.flashlight.shadow.camera.far = Math.min(78, this.flashlightRange + 1);
+    this.flashlight.shadow.camera.far = Math.min(98, this.flashlightRange + 1);
     this.flashlight.shadow.camera.updateProjectionMatrix();
     this.gameState.stamina = Math.min(this.getMaxStamina(), this.gameState.stamina + 20);
     this.updateFlashlight();
@@ -498,21 +516,37 @@ export class Player {
 
     if (role === 'guard') {
       const fl = this.guardUpgrades.flashlightLevel;
-      this.flashlightRange = 36 + fl * 8; // 36m -> 76m
-      this.flashlightHalfAngle = THREE.MathUtils.degToRad(22 + fl * 2); // 22° -> 32°
-      this.gunMaxCooldown = Math.max(0.75, 1.2 - this.guardUpgrades.gunLevel * 0.09);
+      // Guard starts with MAX 76m / 32° flashlight right from second 0!
+      this.flashlightRange = 76 + fl * 4; // 76m -> 96m
+      this.flashlightHalfAngle = THREE.MathUtils.degToRad(32 + fl * 2); // 32° -> 42°
+      this.gunMaxCooldown = (155 - Math.max(0, Math.min(5, this.guardUpgrades.gunLevel)) * 11) / 1000;
       this.gunCooldown = 0;
       this.gunAimTimer = 0;
-      this.isFlashlightOn = true; // Guard defaults with cyan tactical flashlight ON!
-      this.flashlight.color.setHex(0x8ce8ff);
-      this.flashlight.intensity = 112 + fl * 14;
+      this.isGuardFiringHeld = false;
+      this.isRightMouseAds = false;
+      // Crisp Over-the-Shoulder FPS camera framing (eye-level, unobstructed center crosshair!)
+      this.targetDistance = 3.6;
+      this.currentDistance = 3.6;
+      this.targetPitch = 0.03;
+      this.currentPitch = 0.03;
+      this.cameraInitialized = false;
+      this.isFlashlightOn = true; // Guard defaults with MAX cyan tactical flashlight ON!
+      this.flashlight.color.setHex(0x9ceeff);
+      this.flashlight.intensity = 185 + fl * 15;
       this.flashlight.distance = this.flashlightRange;
       this.flashlight.angle = this.flashlightHalfAngle;
-      this.flashlight.shadow.camera.far = Math.min(78, this.flashlightRange + 1);
+      this.flashlight.shadow.camera.far = Math.min(98, this.flashlightRange + 1);
       this.flashlight.shadow.camera.updateProjectionMatrix();
       this.slashArcMesh.visible = false;
       this.gameState.stamina = this.getMaxStamina();
     } else {
+      this.isGuardFiringHeld = false;
+      this.isRightMouseAds = false;
+      this.rig.group.visible = true;
+      this.targetDistance = 7.4;
+      this.currentDistance = 7.4;
+      this.targetPitch = Math.max(this.minPitch, Math.min(this.maxPitch, 0.2));
+      this.currentPitch = this.targetPitch;
       this.flashlightRange = 36;
       this.flashlightHalfAngle = THREE.MathUtils.degToRad(22);
       this.flashlight.color.setHex(0xfff4d9);
@@ -579,6 +613,8 @@ export class Player {
       this.virtualHarvestHeld = false;
       this.isDraggingMouse = false;
       this.isLeftMouseDownOnCanvas = false;
+      this.isGuardFiringHeld = false;
+      this.isRightMouseAds = false;
       this.cancelHarvest();
     }
   }
@@ -588,6 +624,8 @@ export class Player {
     if (paused) {
       this.isDraggingMouse = false;
       this.isLeftMouseDownOnCanvas = false;
+      this.isGuardFiringHeld = false;
+      this.isRightMouseAds = false;
     }
   }
 
@@ -676,26 +714,68 @@ export class Player {
 
     const camFwdX = -Math.sin(this.currentYaw);
     const camFwdZ = -Math.cos(this.currentYaw);
+    const camRightX = Math.cos(this.currentYaw);
+    const camRightZ = -Math.sin(this.currentYaw);
+
     this.characterYaw = Math.atan2(camFwdX, camFwdZ);
     this.rig.group.rotation.y = this.characterYaw;
 
     this.gunCooldown = this.gunMaxCooldown;
-    this.gunAimTimer = 0.45;
-    this.gltfCharacter?.animator.playOneShot('shoot', 0.42);
+    this.gunAimTimer = 0.28;
+    this.gltfCharacter?.animator.playOneShot('shoot', 0.2);
 
-    const speed = 34 + this.guardUpgrades.gunLevel * 4;
-    this.shotOrigin.set(
-      this.position.x + camFwdX * 0.55,
-      this.position.y + 1.32,
-      this.position.z + camFwdZ * 0.55
-    );
-    this.shotDir.set(camFwdX, -0.02, camFwdZ).normalize();
+    // 1. Exact FPS crosshair ray straight out of the screen center (zero vertical/horizontal parallax!)
+    this.camera.getWorldDirection(this.aimRayDir).normalize();
+    const resolvedAim = this.callbacks.resolveGuardAimPoint?.(this.camera.position, this.aimRayDir);
+    if (resolvedAim) {
+      this.aimTargetPoint.copy(resolvedAim);
+    } else {
+      this.aimTargetPoint
+        .copy(this.camera.position)
+        .addScaledVector(this.aimRayDir, 60);
+    }
+
+    // 2. Muzzle origin (1st-Person eye-side offset or Over-the-Shoulder right-hand muzzle)
+    const isFirstPerson = this.currentDistance < 0.72;
+    if (isFirstPerson) {
+      this.shotOrigin.set(
+        this.position.x + this.aimRayDir.x * 0.5 + camRightX * 0.16,
+        this.position.y + 1.48 + this.aimRayDir.y * 0.3,
+        this.position.z + this.aimRayDir.z * 0.5 + camRightZ * 0.16
+      );
+    } else {
+      this.shotOrigin.set(
+        this.position.x + camFwdX * 0.58 + camRightX * 0.34,
+        this.position.y + 1.38,
+        this.position.z + camFwdZ * 0.58 + camRightZ * 0.34
+      );
+    }
+
+    // 3. Converge bullet directly onto the EXACT head/body pixel under the FPS crosshair!
+    this.shotDir.subVectors(this.aimTargetPoint, this.shotOrigin);
+    if (this.shotDir.lengthSq() < 0.04 || this.shotDir.dot(this.aimRayDir) < 0.25) {
+      // Point-blank safety: fire straight along the crosshair ray from chest/eye height
+      this.shotOrigin.set(
+        this.position.x + camRightX * 0.18,
+        this.position.y + 1.46,
+        this.position.z + camRightZ * 0.18
+      );
+      this.shotDir.copy(this.aimRayDir);
+    } else {
+      this.shotDir.normalize();
+    }
+
+    // Subtle crisp vertical FPS recoil kick (smaller while holding Right-Click ADS)
+    const recoilKick = this.isRightMouseAds ? 0.0022 : 0.0038;
+    this.targetPitch = Math.max(this.guardMinPitch, this.targetPitch - recoilKick);
+
+    const speed = 56 + this.guardUpgrades.gunLevel * 4;
 
     const slot = this.localBullets.find((b) => !b.active);
     if (slot) {
       slot.active = true;
       slot.age = 0;
-      slot.maxAge = 1.5;
+      slot.maxAge = 1.4;
       slot.position.copy(this.shotOrigin);
       slot.velocity.copy(this.shotDir).multiplyScalar(speed);
       slot.mesh.position.copy(slot.position);
@@ -835,6 +915,8 @@ export class Player {
     this.virtualHarvestHeld = false;
     this.isDraggingMouse = false;
     this.isLeftMouseDownOnCanvas = false;
+    this.isGuardFiringHeld = false;
+    this.isRightMouseAds = false;
     this.cancelHarvest();
   };
 
@@ -860,12 +942,11 @@ export class Player {
 
   public addCameraOrbitDelta(deltaX: number, deltaY: number): void {
     if (!this.inputEnabled) return;
-    const sensitivity = 0.0052;
+    const sensitivity = this.role === 'guard' && this.isRightMouseAds ? 0.0032 : 0.0052;
+    const minP = this.role === 'guard' ? this.guardMinPitch : this.minPitch;
+    const maxP = this.role === 'guard' ? this.guardMaxPitch : this.maxPitch;
     this.targetYaw -= deltaX * sensitivity;
-    this.targetPitch = Math.max(
-      this.minPitch,
-      Math.min(this.maxPitch, this.targetPitch + deltaY * sensitivity)
-    );
+    this.targetPitch = Math.max(minP, Math.min(maxP, this.targetPitch + deltaY * sensitivity));
   }
 
   public triggerJump(): void {
@@ -890,7 +971,10 @@ export class Player {
     if (!this.inputEnabled || this.cameraMousePaused) return;
     if (e.button === 0) {
       if (this.pointerLocked) {
-        // In pointer-lock mode, left-click swings weapon (Thief) or fires gun (Guard) immediately
+        if (this.role === 'guard') {
+          this.isGuardFiringHeld = true;
+        }
+        // In pointer-lock mode, left-click swings weapon (Thief) or fires rapid FPS rifle (Guard)
         this.triggerPrimaryAction();
         return;
       }
@@ -900,6 +984,11 @@ export class Player {
       this.mouseDownY = e.clientY;
       this.mouseDownTime = performance.now();
     }
+    if (e.button === 2 && this.pointerLocked && this.role === 'guard') {
+      // Right-click hold while pointer-locked = FPS ADS Precision Aim Zoom!
+      this.isRightMouseAds = true;
+      return;
+    }
     if (e.button === 0 || e.button === 2) {
       this.isDraggingMouse = true;
       this.lastPointerX = e.clientX;
@@ -908,6 +997,12 @@ export class Player {
   };
 
   private readonly onMouseUp = (e: MouseEvent): void => {
+    if (e.button === 0) {
+      this.isGuardFiringHeld = false;
+    }
+    if (e.button === 2) {
+      this.isRightMouseAds = false;
+    }
     if (this.isLeftMouseDownOnCanvas && e.button === 0 && !this.pointerLocked) {
       const dragDist = Math.hypot(e.clientX - this.mouseDownX, e.clientY - this.mouseDownY);
       const elapsedMs = performance.now() - this.mouseDownTime;
@@ -926,6 +1021,8 @@ export class Player {
     let byBrowserEscape = false;
     if (!this.pointerLocked) {
       this.isDraggingMouse = false;
+      this.isGuardFiringHeld = false;
+      this.isRightMouseAds = false;
       byBrowserEscape = changed && !this.intentionalPointerUnlock;
       this.intentionalPointerUnlock = false;
     } else {
@@ -938,12 +1035,15 @@ export class Player {
 
   private readonly onMouseMove = (e: MouseEvent): void => {
     if (!this.inputEnabled || this.cameraMousePaused) return;
+    const minP = this.role === 'guard' ? this.guardMinPitch : this.minPitch;
+    const maxP = this.role === 'guard' ? this.guardMaxPitch : this.maxPitch;
     if (this.pointerLocked) {
-      const sensitivity = 0.0024;
+      const sensitivity =
+        this.role === 'guard' && this.isRightMouseAds ? 0.00145 : 0.0024;
       this.targetYaw -= e.movementX * sensitivity;
       this.targetPitch = Math.max(
-        this.minPitch,
-        Math.min(this.maxPitch, this.targetPitch + e.movementY * sensitivity)
+        minP,
+        Math.min(maxP, this.targetPitch + e.movementY * sensitivity)
       );
     } else if (this.isDraggingMouse) {
       const dx = e.clientX - this.lastPointerX;
@@ -954,8 +1054,8 @@ export class Player {
       const sensitivity = 0.0042;
       this.targetYaw -= dx * sensitivity;
       this.targetPitch = Math.max(
-        this.minPitch,
-        Math.min(this.maxPitch, this.targetPitch + dy * sensitivity)
+        minP,
+        Math.min(maxP, this.targetPitch + dy * sensitivity)
       );
     }
   };
@@ -963,9 +1063,11 @@ export class Player {
   private readonly onWheel = (e: WheelEvent): void => {
     if (!this.inputEnabled) return;
     e.preventDefault();
+    const minD = this.role === 'guard' ? this.guardMinDistance : this.minDistance;
+    const maxD = this.role === 'guard' ? this.guardMaxDistance : this.maxDistance;
     this.targetDistance = Math.max(
-      this.minDistance,
-      Math.min(this.maxDistance, this.targetDistance + e.deltaY * 0.004)
+      minD,
+      Math.min(maxD, this.targetDistance + e.deltaY * 0.004)
     );
   };
 
@@ -1022,6 +1124,17 @@ export class Player {
     this.updateDust(dt);
     this.updateLocalBullets(dt);
     this.updateCamera(dt);
+    // Full-auto Guard FPS rapid-fire while holding Left-Click or [Q] (runs after camera update for zero-lag aim!)
+    if (
+      this.role === 'guard' &&
+      this.inputEnabled &&
+      !this.cameraMousePaused &&
+      this.stunTimer <= 0 &&
+      (this.isGuardFiringHeld || this.keys.has('KeyQ')) &&
+      this.gunCooldown <= 0
+    ) {
+      this.triggerGuardShoot();
+    }
     this.updateFlashlight();
   }
 
@@ -1327,11 +1440,30 @@ export class Player {
       this.position.x += this.moveDir.x * this.currentSpeed * dt;
       this.position.z += this.moveDir.z * this.currentSpeed * dt;
 
-      // Smoothly turn character toward movement direction
-      const desiredYaw = Math.atan2(this.moveDir.x, this.moveDir.z);
+      // Guard in FPS aim / pointer lock / firing strafes facing the crosshair; Thief turns toward movement
+      const guardAimStance =
+        this.role === 'guard' &&
+        (this.pointerLocked ||
+          this.isGuardFiringHeld ||
+          this.isRightMouseAds ||
+          this.gunAimTimer > 0);
+      const desiredYaw = guardAimStance
+        ? Math.atan2(-Math.sin(this.currentYaw), -Math.cos(this.currentYaw))
+        : Math.atan2(this.moveDir.x, this.moveDir.z);
       const yawDelta =
         ((desiredYaw - this.characterYaw + Math.PI * 3) % (Math.PI * 2)) - Math.PI;
-      this.characterYaw += yawDelta * (1 - Math.exp(-14 * dt));
+      this.characterYaw += yawDelta * (1 - Math.exp(-(guardAimStance ? 22 : 14) * dt));
+    } else if (
+      this.role === 'guard' &&
+      (this.pointerLocked ||
+        this.isGuardFiringHeld ||
+        this.isRightMouseAds ||
+        this.gunAimTimer > 0)
+    ) {
+      const aimYaw = Math.atan2(-Math.sin(this.currentYaw), -Math.cos(this.currentYaw));
+      const yawDelta =
+        ((aimYaw - this.characterYaw + Math.PI * 3) % (Math.PI * 2)) - Math.PI;
+      this.characterYaw += yawDelta * (1 - Math.exp(-22 * dt));
     }
 
     // 4. Vertical Jump Physics ([Space] -> realistic gravity, ~1.75m peak to clear 1.2m fences!)
@@ -1574,12 +1706,106 @@ export class Player {
   }
 
   private updateCamera(dt: number): void {
-    const rotSmooth = 1 - Math.exp(-16 * dt);
-    const posSmooth = 1 - Math.exp(-12 * dt);
+    const isGuard = this.role === 'guard';
+    const rotSmooth = 1 - Math.exp(-(isGuard ? 36 : 16) * dt);
+    const posSmooth = 1 - Math.exp(-(isGuard ? 24 : 12) * dt);
 
     this.currentYaw += (this.targetYaw - this.currentYaw) * rotSmooth;
     this.currentPitch += (this.targetPitch - this.currentPitch) * rotSmooth;
     this.currentDistance += (this.targetDistance - this.currentDistance) * rotSmooth;
+
+    if (isGuard) {
+      // Dedicated Guard FPS / Over-the-Shoulder Aiming Camera:
+      // - Free vertical pitch (-28.6° UP .. +48.7° DOWN) so crosshair aims squarely on head or body!
+      // - Right-shoulder offset (+0.78m) keeps Guard's own body clear of center crosshair
+      // - Scroll-wheel all the way in (< 0.72m) switches to true First-Person FPS (hides own rig)
+      // - Right-Click hold = ADS zoom (42° FOV)
+      const desiredFov = this.isRightMouseAds
+        ? this.adsFov
+        : this.isSprinting
+          ? this.sprintFov
+          : this.baseFov;
+      if (Math.abs(this.camera.fov - desiredFov) > 0.02) {
+        this.camera.fov += (desiredFov - this.camera.fov) * (1 - Math.exp(-14 * dt));
+        this.camera.updateProjectionMatrix();
+      }
+
+      const cosPitch = Math.cos(this.currentPitch);
+      const sinPitch = Math.sin(this.currentPitch);
+      const fwdX = -Math.sin(this.currentYaw) * cosPitch;
+      const fwdY = -sinPitch;
+      const fwdZ = -Math.cos(this.currentYaw) * cosPitch;
+      const rightX = Math.cos(this.currentYaw);
+      const rightZ = -Math.sin(this.currentYaw);
+
+      const effectiveDist =
+        this.isRightMouseAds && this.currentDistance >= 0.72
+          ? Math.min(this.currentDistance, 1.85)
+          : this.currentDistance;
+      const isFirstPerson = effectiveDist < 0.72;
+      this.rig.group.visible = !isFirstPerson;
+
+      if (isFirstPerson) {
+        this.desiredCameraPos.set(
+          this.position.x,
+          this.position.y + 1.56,
+          this.position.z
+        );
+      } else {
+        const shoulderRight = 0.78 * Math.min(1, effectiveDist / 2.0);
+        const anchorX = this.position.x + rightX * shoulderRight;
+        const anchorY = this.position.y + 1.58;
+        const anchorZ = this.position.z + rightZ * shoulderRight;
+        this.desiredCameraPos.set(
+          anchorX - fwdX * effectiveDist,
+          Math.max(0.55, anchorY - fwdY * effectiveDist),
+          anchorZ - fwdZ * effectiveDist
+        );
+
+        // Lightweight Spring-Arm check near Buyer structure
+        const dxBuyer = this.position.x - this.world.safeZoneCenter.x;
+        const dzBuyer = this.position.z - this.world.safeZoneCenter.z;
+        if (this.world.cameraObstacles.length > 0 && dxBuyer * dxBuyer + dzBuyer * dzBuyer < 16 * 16) {
+          this.cameraLookTarget.set(anchorX, anchorY, anchorZ);
+          this.cameraRayDir.subVectors(this.desiredCameraPos, this.cameraLookTarget);
+          const fullDist = this.cameraRayDir.length();
+          if (fullDist > 0.4) {
+            this.cameraRayDir.divideScalar(fullDist);
+            this.cameraRaycaster.set(this.cameraLookTarget, this.cameraRayDir);
+            this.cameraRaycaster.near = 0.2;
+            this.cameraRaycaster.far = fullDist;
+            const hits = this.cameraRaycaster.intersectObjects(this.world.cameraObstacles, true);
+            if (hits.length > 0) {
+              const safeDist = Math.max(0.9, hits[0].distance - 0.35);
+              this.desiredCameraPos
+                .copy(this.cameraLookTarget)
+                .addScaledVector(this.cameraRayDir, safeDist);
+              this.desiredCameraPos.y = Math.max(0.55, this.desiredCameraPos.y);
+            }
+          }
+        }
+      }
+
+      if (!this.cameraInitialized || isFirstPerson) {
+        this.smoothedCameraPos.copy(this.desiredCameraPos);
+        this.cameraInitialized = true;
+      } else {
+        this.smoothedCameraPos.lerp(this.desiredCameraPos, posSmooth);
+      }
+
+      this.camera.position.copy(this.smoothedCameraPos);
+      // Look straight down the FPS ray from camera.position -> center crosshair has ZERO parallax drift!
+      this.cameraLookTarget.set(
+        this.camera.position.x + fwdX * 50,
+        this.camera.position.y + fwdY * 50,
+        this.camera.position.z + fwdZ * 50
+      );
+      this.camera.lookAt(this.cameraLookTarget);
+      return;
+    }
+
+    // Standard Thief Third-Person Camera
+    this.rig.group.visible = true;
 
     // Smooth sprint FOV kick
     const desiredFov = this.isSprinting ? this.sprintFov : this.baseFov;
