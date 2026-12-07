@@ -601,6 +601,38 @@ export class TacticalManager {
     });
   }
 
+  public spawnDamagePopup(
+    x: number,
+    y: number,
+    z: number,
+    damage: number,
+    isHeadshot: boolean
+  ): void {
+    const label = isHeadshot ? `💀 -${damage} ĐẦU!` : `-${damage} HP`;
+    const bg = isHeadshot ? 'rgba(127, 29, 29, 0.94)' : 'rgba(15, 23, 42, 0.88)';
+    const border = isHeadshot ? '#facc15' : '#f87171';
+    const fg = isHeadshot ? '#fef08a' : '#fecaca';
+    const sprite = this.createTextSprite(
+      label,
+      bg,
+      border,
+      fg,
+      isHeadshot ? 2.55 : 1.75,
+      isHeadshot ? 0.64 : 0.46
+    );
+    const jx = (Math.random() - 0.5) * 0.45;
+    const jz = (Math.random() - 0.5) * 0.45;
+    sprite.position.set(x + jx, y + (isHeadshot ? 2.15 : 1.75), z + jz);
+    this.rootGroup.add(sprite);
+    this.floatingBanners.push({
+      sprite,
+      age: 0,
+      maxAge: isHeadshot ? 1.15 : 0.78,
+      baseX: x + jx,
+      baseZ: z + jz,
+    });
+  }
+
   public spawnWorldTaunt(x: number, z: number, text: string): void {
     const sprite = this.createTextSprite(
       text,
@@ -819,11 +851,11 @@ export class TacticalManager {
     return best;
   }
 
-  /** Returns active Decoy Clone 3D positions so Guard FPS crosshair resolves parallax cleanly on clones too. */
-  public getCloneAimTargets(): Array<{ x: number; y: number; z: number }> {
-    const out: Array<{ x: number; y: number; z: number }> = [];
+  /** Returns active Decoy Clone 3D positions so Guard FPS crosshair resolves parallax & hitscan cleanly on clones too. */
+  public getCloneAimTargets(): Array<{ id: string; x: number; y: number; z: number }> {
+    const out: Array<{ id: string; x: number; y: number; z: number }> = [];
     for (const c of this.clones.values()) {
-      out.push({ x: c.currentPos.x, y: c.currentPos.y, z: c.currentPos.z });
+      out.push({ id: c.id, x: c.currentPos.x, y: c.currentPos.y, z: c.currentPos.z });
     }
     return out;
   }

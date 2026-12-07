@@ -69,6 +69,21 @@ export interface PhaseBHudContext {
   whistleMarks?: TacticalWorldSnapshot['whistleMarks'];
   smokes?: TacticalWorldSnapshot['smokes'];
   traps?: TacticalWorldSnapshot['traps'];
+  hasLineOfSight?: (x1: number, z1: number, x2: number, z2: number) => boolean;
+}
+
+interface MinimapSpottedEntry {
+  id: string;
+  kind: 'thief' | 'guard' | 'wolf';
+  x: number;
+  z: number;
+  yaw: number;
+  lastSeenAt: number;
+  isLive: boolean;
+  isStunned?: boolean;
+  isChasing?: boolean;
+  isOwnDog?: boolean;
+  isHarvestingNoise?: boolean;
 }
 
 export class HUD {
@@ -144,7 +159,9 @@ export class HUD {
 
   private readonly minimapCanvas: HTMLCanvasElement;
   private readonly minimapCtx: CanvasRenderingContext2D;
+  private readonly minimapShopLegendEl: HTMLElement;
   private staticMinimapCanvas: HTMLCanvasElement | null = null;
+  private readonly minimapMemory = new Map<string, MinimapSpottedEntry>();
   private readonly muteBtnEl: HTMLButtonElement;
   private readonly switchRoleBtnEl: HTMLButtonElement;
   private readonly flashlightBadgeEl: HTMLElement;
@@ -343,6 +360,7 @@ export class HUD {
     this.safeCompassLabelEl = document.getElementById('hud-safe-compass-label')!;
 
     this.minimapCanvas = document.getElementById('hud-minimap-canvas') as HTMLCanvasElement;
+    this.minimapShopLegendEl = document.getElementById('hud-minimap-shop-legend')!;
     // Render 2D minimap at native 1x resolution (4x fewer canvas pixels per redraw)
     this.minimapCanvas.width = this.mapSize;
     this.minimapCanvas.height = this.mapSize;
@@ -448,6 +466,7 @@ export class HUD {
 
   public resetMinimapCache(): void {
     this.staticMinimapCanvas = null;
+    this.minimapMemory.clear();
   }
 
   public setEmoteMenuOpen(open: boolean): void {
@@ -562,11 +581,9 @@ export class HUD {
 
   public updateGuardProfile(profile: GuardProfile): void {
     this.guardProfile = profile;
-    const fl = profile.upgrades.flashlightLevel;
-    const range = 76 + fl * 4;
     const gunLvl = profile.upgrades.gunLevel;
     const rps = (1000 / (155 - Math.max(0, Math.min(5, gunLvl)) * 11)).toFixed(1);
-    this.guardFlashStatEl.textContent = `Lv.${fl} (${range}m)`;
+    this.guardFlashStatEl.textContent = 'MAX (76m · 32°)';
     this.guardDogStatEl.textContent = profile.upgrades.hasDog
       ? `✓ Lv.${profile.upgrades.dogLevel}`
       : 'Chưa có';
@@ -581,9 +598,9 @@ export class HUD {
     this.crosshairKick = Math.min(1, this.crosshairKick + 0.55);
   }
 
-  public triggerHitmarker(isHeadshot: boolean, damage: number): void {
+  public triggerHitmarker(isHeadshot: boolean, damage: number, remainingHp?: number): void {
     this.hitmarkerIsHeadshot = isHeadshot;
-    this.hitmarkerTimer = isHeadshot ? 0.34 : 0.18;
+    this.hitmarkerTimer = isHeadshot ? 0.42 : 0.24;
     this.hitmarkerEl.style.opacity = '1';
     this.hitmarkerEl.style.color = isHeadshot ? '#facc15' : '#ffffff';
     this.hitmarkerEl.style.filter = isHeadshot
@@ -592,9 +609,10 @@ export class HUD {
     this.hitmarkerEl.style.transform = isHeadshot
       ? 'translate(-50%, -50%) scale(1.28)'
       : 'translate(-50%, -50%) scale(1.0)';
+    const remTag = remainingHp !== undefined ? ` (Còn ${Math.max(0, Math.round(remainingHp))} HP)` : '';
     this.hitmarkerLabelEl.textContent = isHeadshot
-      ? `💀 HEADSHOT -${damage}`
-      : `-${damage}`;
+      ? `💀 HEADSHOT -${damage}${remTag}`
+      : `-${damage} HP${remTag}`;
     this.hitmarkerLabelEl.className = isHeadshot
       ? 'fixed top-[calc(50%+24px)] left-1/2 -translate-x-1/2 text-xs font-black tracking-wider text-amber-300 drop-shadow-[0_2px_6px_rgba(220,38,38,0.95)] whitespace-nowrap pointer-events-none'
       : 'fixed top-[calc(50%+22px)] left-1/2 -translate-x-1/2 text-[11px] font-extrabold font-mono text-white/95 drop-shadow-[0_1px_4px_rgba(0,0,0,0.95)] whitespace-nowrap pointer-events-none';
@@ -761,7 +779,7 @@ export class HUD {
           <div id="hud-guard-gear-section" class="hidden mt-2 pt-2 border-t border-white/10 space-y-1 text-[11px] text-sky-100/85">
             <div class="flex items-center justify-between">
               <span class="text-white/60">🔦 Đèn pin xanh</span>
-              <strong id="hud-guard-flash-stat" class="font-mono text-sky-300">Lv.0 (76m)</strong>
+              <strong id="hud-guard-flash-stat" class="font-mono text-emerald-300">MAX (76m · 32°)</strong>
             </div>
             <div class="flex items-center justify-between">
               <span class="text-white/60">🐕 Chó tuần tra</span>
@@ -889,6 +907,13 @@ export class HUD {
               class="block w-[116px] h-[116px] sm:w-[176px] sm:h-[176px]"
             ></canvas>
             <span class="absolute top-1 left-1/2 -translate-x-1/2 text-[8px] sm:text-[9px] font-extrabold text-amber-200/80 tracking-widest bg-black/45 px-1.5 rounded">BẮC</span>
+          </div>
+          <div class="mt-1 flex flex-wrap items-center justify-center gap-x-1.5 gap-y-0.5 text-[8.5px] sm:text-[9.5px] font-bold text-white/85 leading-none">
+            <span class="text-lime-300">▲Bạn</span>
+            <span class="text-rose-400">●Trộm</span>
+            <span class="text-sky-400">●BV</span>
+            <span class="text-orange-400">◆Sói</span>
+            <span id="hud-minimap-shop-legend" class="text-fuchsia-300">★Shop</span>
           </div>
         </div>
 
@@ -1037,7 +1062,7 @@ export class HUD {
           </button>
 
           <!-- Guard Gadgets -->
-          <button type="button" data-gadget="trap" data-role-gadget="guard" class="hidden flex items-center gap-1 px-2.5 py-1 rounded-xl bg-rose-500/22 hover:bg-rose-500/38 border border-rose-400/50 text-[11px] font-extrabold text-rose-100 cursor-pointer transition" title="Đặt Bẫy Kẹp Chân ẩn giữ chân Trộm 2.5s [Z]">
+          <button type="button" data-gadget="trap" data-role-gadget="guard" class="hidden flex items-center gap-1 px-2.5 py-1 rounded-xl bg-rose-500/22 hover:bg-rose-500/38 border border-rose-400/50 text-[11px] font-extrabold text-rose-100 cursor-pointer transition" title="Đặt Bẫy Kẹp Chân ẩn giữ chân Trộm 2.5s (hồi 6s · tối đa 5 bẫy) [Z]">
             <kbd class="hidden sm:inline px-1 rounded bg-black/40 text-rose-200 font-mono text-[9px]">Z</kbd>
             <span>🪤 Bẫy Kẹp</span>
             <span data-cd-for="trap" class="hidden font-mono text-[10px] text-amber-200"></span>
@@ -1637,7 +1662,7 @@ export class HUD {
 
     if (this.hitmarkerTimer > 0) {
       this.hitmarkerTimer = Math.max(0, this.hitmarkerTimer - dt);
-      const maxDur = this.hitmarkerIsHeadshot ? 0.34 : 0.18;
+      const maxDur = this.hitmarkerIsHeadshot ? 0.42 : 0.24;
       const op = String(Math.min(1, this.hitmarkerTimer / (maxDur * 0.55)));
       this.hitmarkerEl.style.opacity = op;
       this.hitmarkerLabelEl.style.opacity = op;
@@ -1807,9 +1832,7 @@ export class HUD {
 
   private buildStaticMinimapCache(
     fieldPatches: FieldPatch[],
-    hidingBushes: HidingBush[],
-    safeZoneCenter: { x: number; z: number },
-    safeZoneRadius: number
+    hidingBushes: HidingBush[]
   ): HTMLCanvasElement {
     const off = document.createElement('canvas');
     off.width = this.mapSize;
@@ -1820,14 +1843,14 @@ export class HUD {
     const scaleY = S / (this.worldMaxZ - this.worldMinZ);
 
     // Dense wild dark bush background
-    ctx.fillStyle = '#152216';
+    ctx.fillStyle = '#121d14';
     ctx.fillRect(0, 0, S, S);
 
-    // Draw all 16 interwoven farm patches dynamically once
+    // Draw all 16 interwoven farm patches dynamically once (slightly muted so bright player/shop/target dots pop!)
     const patchStyle: Record<CropType, { fill: string; stroke: string; text: string }> = {
-      corn: { fill: 'rgba(138, 96, 38, 0.72)', stroke: '#f7c934', text: '#fde68a' },
-      sugarcane: { fill: 'rgba(78, 96, 46, 0.76)', stroke: '#a6d453', text: '#d9f99d' },
-      durian: { fill: 'rgba(40, 82, 42, 0.78)', stroke: '#52c456', text: '#bbf7d0' },
+      corn: { fill: 'rgba(116, 82, 34, 0.62)', stroke: 'rgba(247, 201, 52, 0.75)', text: 'rgba(253, 230, 138, 0.72)' },
+      sugarcane: { fill: 'rgba(62, 82, 38, 0.65)', stroke: 'rgba(166, 212, 83, 0.72)', text: 'rgba(217, 249, 157, 0.72)' },
+      durian: { fill: 'rgba(32, 68, 36, 0.68)', stroke: 'rgba(82, 196, 86, 0.72)', text: 'rgba(187, 247, 208, 0.72)' },
     };
 
     for (const p of fieldPatches) {
@@ -1840,7 +1863,7 @@ export class HUD {
       ctx.fillStyle = st.fill;
       ctx.fillRect(mx, my, mw, mh);
       ctx.strokeStyle = st.stroke;
-      ctx.lineWidth = p.fenced ? 1.2 : 0.7;
+      ctx.lineWidth = p.fenced ? 1.1 : 0.65;
       ctx.strokeRect(mx, my, mw, mh);
 
       ctx.fillStyle = st.text;
@@ -1856,32 +1879,41 @@ export class HUD {
       const hx = this.worldToMapX(hb.x);
       const hy = this.worldToMapY(hb.z);
       ctx.beginPath();
-      ctx.arc(hx, hy, 2.3, 0, Math.PI * 2);
-      ctx.fillStyle = 'rgba(16, 185, 129, 0.72)';
+      ctx.arc(hx, hy, 2.2, 0, Math.PI * 2);
+      ctx.fillStyle = 'rgba(16, 185, 129, 0.62)';
       ctx.fill();
-      ctx.strokeStyle = '#6ee7b7';
-      ctx.lineWidth = 0.65;
+      ctx.strokeStyle = 'rgba(110, 231, 183, 0.75)';
+      ctx.lineWidth = 0.6;
       ctx.stroke();
     }
 
-    // Random Safe Buyer NPC Sanctuary Circle + Lantern Dot
-    const sx = this.worldToMapX(safeZoneCenter.x);
-    const sy = this.worldToMapY(safeZoneCenter.z);
-    const sr = safeZoneRadius * scaleX;
-    ctx.beginPath();
-    ctx.arc(sx, sy, sr, 0, Math.PI * 2);
-    ctx.fillStyle = 'rgba(52, 211, 153, 0.28)';
-    ctx.fill();
-    ctx.strokeStyle = '#3ef2b2';
-    ctx.lineWidth = 1.4;
-    ctx.stroke();
-
-    ctx.beginPath();
-    ctx.arc(sx, sy, 3.2, 0, Math.PI * 2);
-    ctx.fillStyle = '#fde047';
-    ctx.fill();
-
     return off;
+  }
+
+  private isPointSpottedByLocal(
+    tx: number,
+    tz: number,
+    telemetry: PlayerTelemetry,
+    isHiddenInBush: boolean,
+    hasLineOfSight?: (x1: number, z1: number, x2: number, z2: number) => boolean
+  ): boolean {
+    if (telemetry.role === 'guard' && isHiddenInBush) return false;
+    const dx = tx - telemetry.position.x;
+    const dz = tz - telemetry.position.z;
+    const dist = Math.hypot(dx, dz);
+    // Immediate close proximity around yourself (~7.5m) is always visible
+    if (dist <= 7.5) return true;
+    if (!telemetry.isFlashlightOn || dist > telemetry.flashlightRange) return false;
+
+    const fwdX = -Math.sin(telemetry.yaw);
+    const fwdZ = -Math.cos(telemetry.yaw);
+    const dot = (dx * fwdX + dz * fwdZ) / dist;
+    if (dot < Math.cos(telemetry.flashlightHalfAngle + 0.08)) return false;
+
+    if (hasLineOfSight && !hasLineOfSight(telemetry.position.x, telemetry.position.z, tx, tz)) {
+      return false;
+    }
+    return true;
   }
 
   private renderMinimap(
@@ -1898,174 +1930,267 @@ export class HUD {
     const ctx = this.minimapCtx;
     const S = this.mapSize;
     const scaleX = S / (this.worldMaxX - this.worldMinX);
+    const now = performance.now();
+    const isGuard = telemetry.role === 'guard';
+    const hasLOS = phaseB?.hasLineOfSight;
+
+    // Show "★Shop" in legend ONLY for Thieves (hidden from Guards!)
+    this.minimapShopLegendEl.classList.toggle('hidden', isGuard);
 
     if (!this.staticMinimapCanvas) {
-      this.staticMinimapCanvas = this.buildStaticMinimapCache(
-        fieldPatches,
-        hidingBushes,
-        safeZoneCenter,
-        safeZoneRadius
-      );
+      this.staticMinimapCanvas = this.buildStaticMinimapCache(fieldPatches, hidingBushes);
     }
     ctx.drawImage(this.staticMinimapCanvas, 0, 0);
 
-    // Draw all Guard NPCs + 18m / 22° flashlight cones (golden ring when STUNNED 5s!)
+    // 1. Secret Thief Shop / Buyer Safe Zone: ONLY visible to Thieves (BIG + Vivid Magenta-Gold!), HIDDEN from Guards!
+    if (!isGuard) {
+      const sx = this.worldToMapX(safeZoneCenter.x);
+      const sy = this.worldToMapY(safeZoneCenter.z);
+      const sr = Math.max(9.5, safeZoneRadius * scaleX);
+      const pulse = 0.5 + 0.5 * Math.sin(now * 0.0055);
+
+      ctx.beginPath();
+      ctx.arc(sx, sy, sr + 1.8 + pulse * 2.2, 0, Math.PI * 2);
+      ctx.strokeStyle = `rgba(232, 121, 249, ${(0.45 + pulse * 0.45).toFixed(2)})`;
+      ctx.lineWidth = 1.6;
+      ctx.stroke();
+
+      ctx.beginPath();
+      ctx.arc(sx, sy, sr, 0, Math.PI * 2);
+      ctx.fillStyle = 'rgba(217, 70, 239, 0.34)';
+      ctx.fill();
+      ctx.strokeStyle = '#f5d0fe';
+      ctx.lineWidth = 1.8;
+      ctx.stroke();
+
+      // Big vivid Magenta-Gold House / Shop Icon so Thieves spot it instantly!
+      ctx.save();
+      ctx.translate(sx, sy);
+      ctx.fillStyle = '#e879f9';
+      ctx.strokeStyle = '#0f081a';
+      ctx.lineWidth = 1.6;
+      ctx.beginPath();
+      ctx.moveTo(0, -6.5);
+      ctx.lineTo(6.2, -1.2);
+      ctx.lineTo(4.6, -1.2);
+      ctx.lineTo(4.6, 5.2);
+      ctx.lineTo(-4.6, 5.2);
+      ctx.lineTo(-4.6, -1.2);
+      ctx.lineTo(-6.2, -1.2);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+
+      ctx.fillStyle = '#fde047';
+      ctx.fillRect(-1.8, 0.2, 3.6, 4.4);
+      ctx.restore();
+
+      ctx.fillStyle = '#fdf4ff';
+      ctx.strokeStyle = '#1e0b2e';
+      ctx.lineWidth = 2.4;
+      ctx.font = '900 8px system-ui, sans-serif';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'bottom';
+      ctx.strokeText('SHOP', sx, sy - sr - 2);
+      ctx.fillText('SHOP', sx, sy - sr - 2);
+    }
+
+    // 2. Fog-of-War Spotted Intel Tracker (ONLY show yourself + what you actually spot; keep lost targets for 2.0s!)
+    const MEMORY_DURATION_MS = 2000;
+    for (const entry of this.minimapMemory.values()) {
+      entry.isLive = false;
+    }
+
+    // 2a. Bot Guards
+    for (let i = 0; i < guards.length; i++) {
+      const g = guards[i];
+      if (this.isPointSpottedByLocal(g.x, g.z, telemetry, false, hasLOS)) {
+        this.minimapMemory.set(`guard_${g.id}`, {
+          id: `guard_${g.id}`,
+          kind: 'guard',
+          x: g.x,
+          z: g.z,
+          yaw: g.yaw,
+          lastSeenAt: now,
+          isLive: true,
+          isStunned: g.state === 'STUNNED',
+          isChasing: g.state === 'CHASE_SHOOT' || g.state === 'ALERT',
+        });
+      }
+    }
+
+    // 2b. Dogs / Wolves (Your own Guard Dog is always shown; other wolves only when spotted!)
+    for (let i = 0; i < dogs.length; i++) {
+      const d = dogs[i];
+      const isOwnDog = d.id === 'local_player_dog';
+      if (isOwnDog || this.isPointSpottedByLocal(d.x, d.z, telemetry, false, hasLOS)) {
+        this.minimapMemory.set(`wolf_${d.id}`, {
+          id: `wolf_${d.id}`,
+          kind: 'wolf',
+          x: d.x,
+          z: d.z,
+          yaw: 0,
+          lastSeenAt: now,
+          isLive: true,
+          isStunned: d.state === 'STUNNED',
+          isChasing: d.state === 'CHASE',
+          isOwnDog,
+        });
+      }
+    }
+
+    // 2c. Remote Human Players, Bot Thieves & Decoy Clones
+    for (let i = 0; i < remotePlayers.length; i++) {
+      const r = remotePlayers[i];
+      const key = `remote_${r.socketId}`;
+      if (r.role === 'guard') {
+        if (this.isPointSpottedByLocal(r.x, r.z, telemetry, false, hasLOS)) {
+          this.minimapMemory.set(key, {
+            id: key,
+            kind: 'guard',
+            x: r.x,
+            z: r.z,
+            yaw: r.yaw,
+            lastSeenAt: now,
+            isLive: true,
+          });
+        }
+      } else {
+        const spottedNow = isGuard
+          ? !r.isHiddenInBush &&
+            (r.isSpotted ||
+              r.isHarvestingNoise ||
+              this.isPointSpottedByLocal(r.x, r.z, telemetry, false, hasLOS))
+          : this.isPointSpottedByLocal(r.x, r.z, telemetry, false, hasLOS);
+        if (spottedNow) {
+          this.minimapMemory.set(key, {
+            id: key,
+            kind: 'thief',
+            x: r.x,
+            z: r.z,
+            yaw: r.yaw,
+            lastSeenAt: now,
+            isLive: true,
+            isHarvestingNoise: r.isHarvestingNoise,
+          });
+        }
+      }
+    }
+
+    // 2d. Prune expired (> 2.0s) entries & draw active spotted + 2-second memory dots!
     const guardConePx = NPCManager.DETECT_RANGE * scaleX;
     const guardHalfFov = NPCManager.HALF_FOV_RAD;
 
-    for (let i = 0; i < guards.length; i++) {
-      const g = guards[i];
-      const gx = this.worldToMapX(g.x);
-      const gy = this.worldToMapY(g.z);
-      const canvasHeading = Math.atan2(Math.cos(g.yaw), Math.sin(g.yaw));
-
-      if (g.state === 'STUNNED') {
-        ctx.beginPath();
-        ctx.arc(gx, gy, 5.2, 0, Math.PI * 2);
-        ctx.strokeStyle = '#fde047';
-        ctx.lineWidth = 1.5;
-        ctx.stroke();
-
-        ctx.beginPath();
-        ctx.arc(gx, gy, 2.8, 0, Math.PI * 2);
-        ctx.fillStyle = '#fde047';
-        ctx.fill();
-        ctx.strokeStyle = '#120d1a';
-        ctx.lineWidth = 0.9;
-        ctx.stroke();
+    for (const [id, entry] of this.minimapMemory.entries()) {
+      const ageMs = now - entry.lastSeenAt;
+      if (!entry.isOwnDog && ageMs > MEMORY_DURATION_MS) {
+        this.minimapMemory.delete(id);
         continue;
       }
 
-      const isBluePatrol = g.role === 'patrol';
-      let coneFill = isBluePatrol ? 'rgba(56, 189, 248, 0.28)' : 'rgba(255, 215, 90, 0.20)';
-      let dotFill = isBluePatrol ? '#38bdf8' : '#facc15';
-      if (g.state === 'ALERT') {
-        coneFill = 'rgba(255, 115, 45, 0.42)';
-        dotFill = '#fb923c';
-      } else if (g.state === 'CHASE_SHOOT') {
-        coneFill = 'rgba(244, 63, 94, 0.44)';
-        dotFill = '#ff2e4c';
-      } else if (g.state === 'RETURN') {
-        coneFill = isBluePatrol ? 'rgba(96, 165, 250, 0.20)' : 'rgba(253, 224, 71, 0.14)';
-        dotFill = isBluePatrol ? '#60a5fa' : '#fde047';
-      }
-
-      ctx.beginPath();
-      ctx.moveTo(gx, gy);
-      ctx.arc(gx, gy, guardConePx, canvasHeading - guardHalfFov, canvasHeading + guardHalfFov);
-      ctx.closePath();
-      ctx.fillStyle = coneFill;
-      ctx.fill();
-
-      ctx.beginPath();
-      ctx.arc(gx, gy, isBluePatrol ? 3.2 : 2.3, 0, Math.PI * 2);
-      ctx.fillStyle = dotFill;
-      ctx.fill();
-      ctx.strokeStyle = isBluePatrol ? '#ffffff' : '#120d1a';
-      ctx.lineWidth = isBluePatrol ? 1.1 : 0.85;
-      ctx.stroke();
-    }
-
-    // Draw Companion Guard Dogs + Player-Owned Dogs on Minimap (cyan ring for your own dog, yellow ring when STUNNED!)
-    for (let i = 0; i < dogs.length; i++) {
-      const d = dogs[i];
-      const dx = this.worldToMapX(d.x);
-      const dy = this.worldToMapY(d.z);
-      const isOwnDog = d.id === 'local_player_dog';
-
-      if (d.state === 'STUNNED') {
-        ctx.beginPath();
-        ctx.arc(dx, dy, 4.8, 0, Math.PI * 2);
-        ctx.strokeStyle = '#fde047';
-        ctx.lineWidth = 1.4;
-        ctx.stroke();
-      } else if (isOwnDog) {
-        ctx.beginPath();
-        ctx.arc(dx, dy, 5.2, 0, Math.PI * 2);
-        ctx.strokeStyle = '#38bdf8';
-        ctx.lineWidth = 1.3;
-        ctx.stroke();
-      }
+      const alpha =
+        entry.isOwnDog || ageMs <= 1350
+          ? 1
+          : Math.max(0.18, 1 - (ageMs - 1350) / (MEMORY_DURATION_MS - 1350));
+      const ex = this.worldToMapX(entry.x);
+      const ey = this.worldToMapY(entry.z);
 
       ctx.save();
-      ctx.translate(dx, dy);
-      ctx.rotate(Math.PI / 4);
-      ctx.fillStyle =
-        d.state === 'STUNNED'
+      ctx.globalAlpha = alpha;
+
+      if (entry.kind === 'thief') {
+        // THIEF (Ăn Trộm): Vivid Crimson Red dot with crisp White outline!
+        if (entry.isHarvestingNoise && entry.isLive) {
+          ctx.beginPath();
+          ctx.arc(ex, ey, 7.2, 0, Math.PI * 2);
+          ctx.strokeStyle = 'rgba(251, 191, 36, 0.9)';
+          ctx.lineWidth = 1.5;
+          ctx.stroke();
+        }
+        if (!entry.isLive) {
+          // Subtle fading memory ring showing last-seen spot (2s countdown)
+          ctx.beginPath();
+          ctx.arc(ex, ey, 6.4, 0, Math.PI * 2);
+          ctx.strokeStyle = 'rgba(255, 68, 92, 0.78)';
+          ctx.lineWidth = 1.1;
+          ctx.setLineDash([2, 2]);
+          ctx.stroke();
+          ctx.setLineDash([]);
+        }
+        ctx.beginPath();
+        ctx.arc(ex, ey, 4.3, 0, Math.PI * 2);
+        ctx.fillStyle = '#ff2244';
+        ctx.fill();
+        ctx.strokeStyle = '#ffffff';
+        ctx.lineWidth = 1.5;
+        ctx.stroke();
+      } else if (entry.kind === 'guard') {
+        // GUARD (Bảo Vệ): Vivid Electric Sky Blue dot with crisp White outline!
+        if (entry.isLive && !entry.isStunned) {
+          const heading = Math.atan2(Math.cos(entry.yaw), Math.sin(entry.yaw));
+          ctx.beginPath();
+          ctx.moveTo(ex, ey);
+          ctx.arc(ex, ey, guardConePx, heading - guardHalfFov, heading + guardHalfFov);
+          ctx.closePath();
+          ctx.fillStyle = entry.isChasing
+            ? 'rgba(56, 189, 248, 0.36)'
+            : 'rgba(14, 165, 233, 0.22)';
+          ctx.fill();
+        }
+        if (entry.isStunned) {
+          ctx.beginPath();
+          ctx.arc(ex, ey, 6.2, 0, Math.PI * 2);
+          ctx.strokeStyle = '#fde047';
+          ctx.lineWidth = 1.5;
+          ctx.stroke();
+        } else if (!entry.isLive) {
+          ctx.beginPath();
+          ctx.arc(ex, ey, 6.4, 0, Math.PI * 2);
+          ctx.strokeStyle = 'rgba(56, 189, 248, 0.75)';
+          ctx.lineWidth = 1.1;
+          ctx.setLineDash([2, 2]);
+          ctx.stroke();
+          ctx.setLineDash([]);
+        }
+        ctx.beginPath();
+        ctx.arc(ex, ey, 4.3, 0, Math.PI * 2);
+        ctx.fillStyle = entry.isStunned ? '#fde047' : '#00b4ff';
+        ctx.fill();
+        ctx.strokeStyle = '#ffffff';
+        ctx.lineWidth = 1.5;
+        ctx.stroke();
+      } else {
+        // WOLF / GUARD DOG (Sói): Vivid Orange diamond (Cyan if your own pet dog!)
+        if (entry.isStunned) {
+          ctx.beginPath();
+          ctx.arc(ex, ey, 5.4, 0, Math.PI * 2);
+          ctx.strokeStyle = '#fde047';
+          ctx.lineWidth = 1.4;
+          ctx.stroke();
+        } else if (entry.isOwnDog) {
+          ctx.beginPath();
+          ctx.arc(ex, ey, 5.8, 0, Math.PI * 2);
+          ctx.strokeStyle = '#38bdf8';
+          ctx.lineWidth = 1.4;
+          ctx.stroke();
+        }
+        ctx.translate(ex, ey);
+        ctx.rotate(Math.PI / 4);
+        ctx.fillStyle = entry.isStunned
           ? '#fde047'
-          : d.state === 'CHASE'
-            ? '#ff2e4c'
-            : isOwnDog
-              ? '#38bdf8'
-              : '#fb923c';
-      ctx.fillRect(-2.3, -2.3, 4.6, 4.6);
-      ctx.strokeStyle = isOwnDog ? '#ffffff' : '#120d1a';
-      ctx.lineWidth = 0.9;
-      ctx.strokeRect(-2.3, -2.3, 4.6, 4.6);
+          : entry.isOwnDog
+            ? '#38bdf8'
+            : '#f97316';
+        ctx.fillRect(-2.8, -2.8, 5.6, 5.6);
+        ctx.strokeStyle = '#ffffff';
+        ctx.lineWidth = 1.1;
+        ctx.strokeRect(-2.8, -2.8, 5.6, 5.6);
+      }
+
       ctx.restore();
     }
 
-    // Draw Online Remote Players on Minimap
-    // Guard View: Teammate Guards always visible; Remote Thieves ONLY visible if NOT hidden in bush AND (flashlight ON / spotted / harvesting noise)!
-    // Thief View: Remote Guards visible (with cyan cone); Remote Thief teammates visible as amber-green dots!
-    for (let i = 0; i < remotePlayers.length; i++) {
-      const r = remotePlayers[i];
-      const rx = this.worldToMapX(r.x);
-      const ry = this.worldToMapY(r.z);
-      const heading = Math.atan2(Math.cos(r.yaw), Math.sin(r.yaw));
-
-      if (r.role === 'guard') {
-        if (r.isFlashlightOn) {
-          const rConePx = r.flashlightRange * scaleX;
-          ctx.beginPath();
-          ctx.moveTo(rx, ry);
-          ctx.arc(rx, ry, rConePx, heading - r.flashlightHalfAngle, heading + r.flashlightHalfAngle);
-          ctx.closePath();
-          ctx.fillStyle = 'rgba(56, 189, 248, 0.24)';
-          ctx.fill();
-        }
-        ctx.beginPath();
-        ctx.arc(rx, ry, 3.6, 0, Math.PI * 2);
-        ctx.fillStyle = '#38bdf8';
-        ctx.fill();
-        ctx.strokeStyle = '#ffffff';
-        ctx.lineWidth = 1.25;
-        ctx.stroke();
-      } else {
-        // Remote Thief
-        if (telemetry.role === 'guard') {
-          const revealToGuard =
-            !r.isHiddenInBush && (r.isFlashlightOn || r.isSpotted || r.isHarvestingNoise);
-          if (!revealToGuard) continue;
-
-          if (r.isHarvestingNoise) {
-            ctx.beginPath();
-            ctx.arc(rx, ry, 6.8, 0, Math.PI * 2);
-            ctx.strokeStyle = 'rgba(251, 191, 36, 0.85)';
-            ctx.lineWidth = 1.4;
-            ctx.stroke();
-          }
-          ctx.beginPath();
-          ctx.arc(rx, ry, 3.5, 0, Math.PI * 2);
-          ctx.fillStyle = '#f43f5e';
-          ctx.fill();
-          ctx.strokeStyle = '#fde047';
-          ctx.lineWidth = 1.2;
-          ctx.stroke();
-        } else {
-          // Fellow Thief teammate
-          ctx.beginPath();
-          ctx.arc(rx, ry, 3.1, 0, Math.PI * 2);
-          ctx.fillStyle = '#fbbf24';
-          ctx.fill();
-          ctx.strokeStyle = '#34d399';
-          ctx.lineWidth = 1.1;
-          ctx.stroke();
-        }
-      }
-    }
-
-    // Phase B Minimap Overlays: Smoke Clouds, Bear Traps (Guard), Golden Durian Beacon, Whistle/Trap Marks!
+    // 3. Tactical Overlays: Smoke Clouds, Bear Traps (Guard), Golden Durian Beacon, Whistle/Trap Marks!
     if (phaseB?.smokes) {
       for (const sm of phaseB.smokes) {
         const sx = this.worldToMapX(sm.x);
@@ -2076,16 +2201,16 @@ export class HUD {
         ctx.fill();
       }
     }
-    if (telemetry.role === 'guard' && phaseB?.traps) {
+    if (isGuard && phaseB?.traps) {
       for (const tr of phaseB.traps) {
         const tx = this.worldToMapX(tr.x);
         const ty = this.worldToMapY(tr.z);
         ctx.beginPath();
-        ctx.arc(tx, ty, 2.6, 0, Math.PI * 2);
+        ctx.arc(tx, ty, 3.0, 0, Math.PI * 2);
         ctx.fillStyle = '#38bdf8';
         ctx.fill();
         ctx.strokeStyle = '#fb7185';
-        ctx.lineWidth = 1;
+        ctx.lineWidth = 1.2;
         ctx.stroke();
       }
     }
@@ -2104,23 +2229,26 @@ export class HUD {
       ctx.fillStyle = '#fef08a';
       ctx.fill();
     }
-    if (telemetry.role === 'guard' && phaseB?.whistleMarks) {
+    if (isGuard && phaseB?.whistleMarks) {
       for (const wm of phaseB.whistleMarks) {
         const wx = this.worldToMapX(wm.x);
         const wy = this.worldToMapY(wm.z);
         ctx.beginPath();
-        ctx.arc(wx, wy, 7.2, 0, Math.PI * 2);
+        ctx.arc(wx, wy, 7.5, 0, Math.PI * 2);
         ctx.strokeStyle = wm.reason === 'trap' ? '#f43f5e' : '#fbbf24';
         ctx.lineWidth = 1.8;
         ctx.stroke();
         ctx.beginPath();
-        ctx.arc(wx, wy, 3.2, 0, Math.PI * 2);
-        ctx.fillStyle = '#ff2e4c';
+        ctx.arc(wx, wy, 4.0, 0, Math.PI * 2);
+        ctx.fillStyle = '#ff2244';
         ctx.fill();
+        ctx.strokeStyle = '#ffffff';
+        ctx.lineWidth = 1.2;
+        ctx.stroke();
       }
     }
 
-    // Local Player Dynamic Flashlight Beam Preview on Minimap (36m Thief warm OR 36..76m Guard cyan!)
+    // 4. Local Player Flashlight Beam Preview + LARGE HIGH-CONTRAST SELF MARKER!
     const px = this.worldToMapX(telemetry.position.x);
     const py = this.worldToMapY(telemetry.position.z);
     const camFwdX = -Math.sin(telemetry.yaw);
@@ -2134,28 +2262,40 @@ export class HUD {
       ctx.moveTo(px, py);
       ctx.arc(px, py, pBeamPx, playerHeading - pHalfFov, playerHeading + pHalfFov);
       ctx.closePath();
-      ctx.fillStyle =
-        telemetry.role === 'guard'
-          ? 'rgba(125, 211, 252, 0.22)'
-          : 'rgba(255, 248, 210, 0.14)';
+      ctx.fillStyle = isGuard
+        ? 'rgba(125, 211, 252, 0.24)'
+        : 'rgba(255, 248, 210, 0.18)';
       ctx.fill();
     }
 
-    // Player Directional Arrow
+    // Pulsing bright Neon-Lime halo around YOUR position so you spot yourself immediately!
+    const selfPulse = 0.5 + 0.5 * Math.sin(now * 0.0075);
+    ctx.beginPath();
+    ctx.arc(px, py, 8.2 + selfPulse * 3.0, 0, Math.PI * 2);
+    ctx.strokeStyle = `rgba(74, 222, 128, ${(0.55 + selfPulse * 0.45).toFixed(2)})`;
+    ctx.lineWidth = 2.0;
+    ctx.stroke();
+
+    // Large High-Contrast Neon-Lime Directional Arrow with bold Black outline & White core
     ctx.save();
     ctx.translate(px, py);
     ctx.rotate(playerHeading);
     ctx.beginPath();
-    ctx.moveTo(6.0, 0);
-    ctx.lineTo(-4.0, -3.8);
-    ctx.lineTo(-2.2, 0);
-    ctx.lineTo(-4.0, 3.8);
+    ctx.moveTo(9.4, 0);
+    ctx.lineTo(-6.2, -5.8);
+    ctx.lineTo(-3.4, 0);
+    ctx.lineTo(-6.2, 5.8);
     ctx.closePath();
+    ctx.fillStyle = '#4ade80';
+    ctx.fill();
+    ctx.strokeStyle = '#050a08';
+    ctx.lineWidth = 2.4;
+    ctx.stroke();
+
+    ctx.beginPath();
+    ctx.arc(0.4, 0, 2.2, 0, Math.PI * 2);
     ctx.fillStyle = '#ffffff';
     ctx.fill();
-    ctx.strokeStyle = telemetry.role === 'guard' ? '#38bdf8' : '#f59e0b';
-    ctx.lineWidth = 1.3;
-    ctx.stroke();
     ctx.restore();
   }
 }

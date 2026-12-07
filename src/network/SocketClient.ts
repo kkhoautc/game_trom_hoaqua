@@ -160,6 +160,12 @@ export interface RoomInitPayload {
   tactical?: TacticalWorldSnapshot;
 }
 
+export interface GuardAimHitPayload {
+  targetId: string;
+  targetKind: 'human' | 'bot' | 'clone';
+  isHeadshot: boolean;
+}
+
 export interface RemoteShotPayload {
   shooterId: string;
   shooterName: string;
@@ -570,10 +576,11 @@ export class SocketClient {
   public emitShoot(
     origin: { x: number; y: number; z: number },
     dir: { x: number; y: number; z: number },
-    speed: number
+    speed: number,
+    aimHit?: GuardAimHitPayload
   ): void {
     if (!this.socket?.connected) return;
-    this.socket.emit('combat:shoot', { origin, dir, speed });
+    this.socket.emit('combat:shoot', { origin, dir, speed, aimHit });
   }
 
   public emitMelee(

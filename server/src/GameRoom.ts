@@ -229,7 +229,7 @@ const GADGET_COOLDOWNS_MS: Record<TacticalGadgetKey, number> = {
   bait: 16_000,
   smoke: 20_000,
   clone: 24_000,
-  trap: 14_000,
+  trap: 6_000,
   whistle: 18_000,
 };
 
@@ -1248,44 +1248,39 @@ export class GameRoom {
           break;
         }
 
-        // Stop bullets entering the Buyer Safe Zone sanctuary
-        if (this.worldSim.isInSafeZone(b.x, b.z)) {
-          stopped = true;
-          break;
-        }
-
         // 0. Check Decoy Clones (shoots decoy -> explodes in smoke with hilarious taunt!)
         for (let ci = 0; ci < this.clones.length; ci++) {
           const c = this.clones[ci];
           const dx = b.x - c.x;
           const dz = b.z - c.z;
           const relY = b.y - c.y;
-          if (dx * dx + dz * dz <= 0.72 * 0.72 && relY >= -0.1 && relY <= 1.95) {
+          if (dx * dx + dz * dz <= 0.78 * 0.78 && relY >= -0.15 && relY <= 2.0) {
             hitCloneIdx = ci;
             break;
           }
         }
         if (hitCloneIdx >= 0) break;
 
-        // 1. Check Human Thieves (separate precision HEAD vs BODY hitbox!)
+        // 1. Check Human Thieves (protected inside Safe Zone; precision HEAD vs BODY hitbox!)
         for (const candidate of this.players.values()) {
           if (candidate.role !== 'thief') continue;
           if (candidate.socketId === b.shooterSocketId) continue;
           if (now < candidate.respawnShieldUntil) continue;
+          if (this.worldSim.isInSafeZone(candidate.state.x, candidate.state.z)) continue;
 
           const dx = b.x - candidate.state.x;
           const dz = b.z - candidate.state.z;
           const horizSq = dx * dx + dz * dz;
           const relY = b.y - candidate.state.y;
 
-          // Head hitbox (relY 1.26m..1.92m, radius 0.48m)
-          if (relY >= 1.26 && relY <= 1.92 && horizSq <= 0.48 * 0.48) {
+          // Head hitbox (relY 1.24m..1.98m, radius 0.52m)
+          if (relY >= 1.24 && relY <= 1.98 && horizSq <= 0.52 * 0.52) {
             hitHuman = candidate;
             hitHumanHeadshot = b.isPlayerFpsGun;
             break;
           }
-          // Body hitbox (relY -0.1m..1.32m, radius 0.68m)
-          if (relY >= -0.1 && relY <= 1.32 && horizSq <= 0.68 * 0.68) {
+          // Body hitbox (relY -0.15m..1.34m, radius 0.78m)
+          if (relY >= -0.15 && relY <= 1.34 && horizSq <= 0.78 * 0.78) {
             hitHuman = candidate;
             hitHumanHeadshot = false;
             break;
@@ -1988,6 +1983,11 @@ export class GameRoom {
           origin?: { x: number; y: number; z: number };
           dir?: { x: number; y: number; z: number };
           speed?: number;
+          aimHit?: {
+            targetId?: string;
+            targetKind?: 'human' | 'bot' | 'clone';
+            isHeadshot?: boolean;
+          };
         }
       | undefined
   ): void {
@@ -2001,13 +2001,13 @@ export class GameRoom {
     if (now - p.lastShootAt < Math.max(80, gunStats.cooldownMs - 25)) return;
     p.lastShootAt = now;
 
-    // Sanity-clamp bullet origin close to Guard's authoritative position (anti-spoof)
+    // Sanity-clamp bullet origin close to Guard's authoritative position (allows sprinting + RTT!)
     const rawOx = finiteOr(payload.origin.x, p.state.x);
     const rawOy = finiteOr(payload.origin.y, p.state.y + 1.42);
     const rawOz = finiteOr(payload.origin.z, p.state.z);
     const oxDiff = Math.hypot(rawOx - p.state.x, rawOz - p.state.z);
     const origin =
-      oxDiff <= 3.0
+      oxDiff <= 5.5
         ? { x: rawOx, y: Math.max(0.2, Math.min(6.0, rawOy)), z: rawOz }
         : { x: p.state.x, y: p.state.y + 1.42, z: p.state.z };
 
@@ -2018,6 +2018,108 @@ export class GameRoom {
     const dir = { x: dx / len, y: dy / len, z: dz / len };
     const speed = gunStats.bulletSpeed;
 
+    // Broadcast crisp tracer bolt to other clients immediately
+    socket.to(this.socketRoomName).emit('combat:shot', {
+      shooterId: socket.id,
+      shooterName: p.username,
+      origin,
+      dir,
+      speed,
+    });
+
+    // Lag-Compensated FPS Hitscan Validation:
+    // Validates the Guard's client crosshair hit against server position with movement/RTT tolerance
+    // so shots dead-on a sprinting Thief ALWAYS register crisply instead of missing behind due to lag!
+    const aimHit = payload.aimHit;
+    if (aimHit && typeof aimHit.targetId === 'string' && aimHit.targetId.length > 0) {
+      const validateRayHit = (
+        tx: number,
+        ty: number,
+        tz: number,
+        claimedHead: boolean
+      ): { valid: boolean; confirmedHead: boolean } => {
+        const toX = tx - origin.x;
+        const toY = ty + 1.0 - origin.y;
+        const toZ = tz - origin.z;
+        const along = toX * dir.x + toY * dir.y + toZ * dir.z;
+        if (along < -1.5 || along > 78) return { valid: false, confirmedHead: false };
+
+        const clampedAlong = Math.max(0, along);
+        const rx = origin.x + dir.x * clampedAlong;
+        const ry = origin.y + dir.y * clampedAlong;
+        const rz = origin.z + dir.z * clampedAlong;
+        const horizMiss = Math.hypot(rx - tx, rz - tz);
+        // Generous lag-compensation envelope for 10.6m/s runners over ~300ms Render RTT + 80ms bot sync
+        if (horizMiss > 4.6) return { valid: false, confirmedHead: false };
+
+        const relY = ry - ty;
+        if (relY < -1.2 || relY > 3.2) return { valid: false, confirmedHead: false };
+
+        const confirmedHead = Boolean(claimedHead) && relY >= 0.92;
+        return { valid: true, confirmedHead };
+      };
+
+      if (aimHit.targetKind === 'clone') {
+        const cloneIdx = this.clones.findIndex((c) => c.id === aimHit.targetId);
+        if (cloneIdx >= 0) {
+          const c = this.clones[cloneIdx];
+          const check = validateRayHit(c.x, c.y, c.z, false);
+          if (check.valid) {
+            const popped = this.clones.splice(cloneIdx, 1)[0];
+            this.io.to(this.socketRoomName).emit('tactical:clone_popped', {
+              cloneId: popped.id,
+              ownerName: popped.ownerName,
+              shooterName: p.username,
+              x: popped.x,
+              z: popped.z,
+              taunt: '💨 Lêu lêu! Trúng ảnh phân thân rồi!',
+            });
+            return;
+          }
+        }
+      } else if (aimHit.targetKind === 'human') {
+        const victim = this.players.get(aimHit.targetId);
+        if (
+          victim &&
+          victim.role === 'thief' &&
+          victim.socketId !== socket.id &&
+          now >= victim.respawnShieldUntil &&
+          !this.worldSim.isInSafeZone(victim.state.x, victim.state.z)
+        ) {
+          const check = validateRayHit(
+            victim.state.x,
+            victim.state.y,
+            victim.state.z,
+            Boolean(aimHit.isHeadshot)
+          );
+          if (check.valid) {
+            const dmg = check.confirmedHead ? gunStats.headDamage : gunStats.bodyDamage;
+            void this.applyPvpDamageToThief(p, victim, dmg, 'gun', now, check.confirmedHead);
+            return;
+          }
+        }
+      } else if (aimHit.targetKind === 'bot') {
+        const bot = this.botEngine.getThiefBotById(aimHit.targetId);
+        if (bot && bot.fsmState !== 'DEAD') {
+          const check = validateRayHit(bot.x, bot.y, bot.z, Boolean(aimHit.isHeadshot));
+          if (check.valid) {
+            const dmg = check.confirmedHead ? gunStats.headDamage : gunStats.bodyDamage;
+            void this.applyGuardHitOnThiefBot(
+              p,
+              bot.id,
+              dmg,
+              'gun',
+              p.state.x,
+              p.state.z,
+              check.confirmedHead
+            );
+            return;
+          }
+        }
+      }
+    }
+
+    // Fallback physical bullet simulation (for leading shots or open-air fire without crosshair lock)
     this.bullets.push({
       shooterSocketId: socket.id,
       shooterName: p.username,
@@ -2032,14 +2134,6 @@ export class GameRoom {
       isPlayerFpsGun: true,
       age: 0,
       maxAge: 1.45,
-    });
-
-    socket.to(this.socketRoomName).emit('combat:shot', {
-      shooterId: socket.id,
-      shooterName: p.username,
-      origin,
-      dir,
-      speed,
     });
   }
 
@@ -2309,8 +2403,11 @@ export class GameRoom {
       return;
     }
     const item = payload?.item;
+    if (item === 'flashlightLevel') {
+      ack?.({ ok: false, error: 'Đèn pin Bảo Vệ đã đạt tầm tối đa (76m · 32°) sẵn ngay đầu trận!' });
+      return;
+    }
     if (
-      item !== 'flashlightLevel' &&
       item !== 'buyDog' &&
       item !== 'dogLevel' &&
       item !== 'bootsLevel' &&
@@ -2491,12 +2588,12 @@ export class GameRoom {
     } else if (g === 'trap') {
       if (this.worldSim.isInSafeZone(p.state.x, p.state.z)) {
         p.gadgetCooldowns[g] = 0;
-        ack?.({ ok: false, error: 'Không thể đặt bẫy trong Khu An Toàn!' });
+        ack?.({ ok: false, error: 'Vị trí này đất quá cứng, hãy đặt bẫy ở chỗ khác!' });
         return;
       }
-      // Keep max 3 active bear traps per Guard (oldest auto-replaced)
+      // Keep max 5 active bear traps per Guard (oldest auto-replaced)
       const owned = this.traps.filter((t) => t.ownerSocketId === p.socketId);
-      if (owned.length >= 3) {
+      if (owned.length >= 5) {
         const oldestIdx = this.traps.findIndex((t) => t.id === owned[0].id);
         if (oldestIdx >= 0) this.traps.splice(oldestIdx, 1);
       }

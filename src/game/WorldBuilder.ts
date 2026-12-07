@@ -45,6 +45,8 @@ export class WorldBuilder {
   public startingPatchId = 'corn_r1c1';
 
   public buyerNPC!: BuyerNPCObject;
+  private buyerPadMesh: THREE.Mesh | null = null;
+  private buyerVisible = true;
 
   // 4x4 Spatial Sector Chunks (16 groups) for instant distance culling beyond 44m fog!
   private readonly sectorChunks: Array<{
@@ -223,6 +225,7 @@ export class WorldBuilder {
     this.buildLargeHidingBushes();
     this.buildAllInterwovenCrops();
     this.buildDenseWildBushesAndProps();
+    this.setBuyerVisible(this.buyerVisible);
 
     if (!this.isBuilt) {
       this.scene.add(this.worldGroup);
@@ -410,7 +413,7 @@ export class WorldBuilder {
       this.sectorChunks[i].group.add(patchMesh);
     }
 
-    // Subtle packed dirt pad right beneath the Buyer NPC
+    // Subtle packed dirt pad right beneath the Buyer NPC (hidden when local player is Guard!)
     const buyerPad = new THREE.Mesh(
       new THREE.CircleGeometry(3.6, 16),
       new THREE.MeshLambertMaterial({
@@ -421,7 +424,23 @@ export class WorldBuilder {
     buyerPad.rotation.x = -Math.PI / 2;
     buyerPad.position.set(this.safeZoneCenter.x, 0.024, this.safeZoneCenter.z);
     buyerPad.receiveShadow = true;
+    buyerPad.visible = this.buyerVisible;
+    this.buyerPadMesh = buyerPad;
     this.worldGroup.add(buyerPad);
+  }
+
+  /**
+   * Controls visibility of the Thief Buyer NPC & Shop clearing in the 3D world.
+   * Hidden from Guards so only Thieves can see and locate the secret Thief Shop!
+   */
+  public setBuyerVisible(visible: boolean): void {
+    this.buyerVisible = visible;
+    if (this.buyerNPC?.group) {
+      this.buyerNPC.group.visible = visible;
+    }
+    if (this.buyerPadMesh) {
+      this.buyerPadMesh.visible = visible;
+    }
   }
 
   // =========================================================================
@@ -1224,7 +1243,7 @@ export class WorldBuilder {
   }
 
   public getZoneAt(x: number, z: number): ZoneDefinition {
-    if (this.isInSafeZone(x, z)) {
+    if (this.buyerVisible && this.isInSafeZone(x, z)) {
       return this.zoneTemplates.safe_zone;
     }
     for (const p of this.fieldPatches) {
@@ -1405,9 +1424,10 @@ export class WorldBuilder {
         }
       }
 
-      // 2. Circle vs Circle (Durian Trunks & Buyer NPC)
+      // 2. Circle vs Circle (Durian Trunks & Buyer NPC — skip Buyer collider when hidden from Guard!)
       for (let i = 0; i < this.circleColliders.length; i++) {
         const c = this.circleColliders[i];
+        if (!this.buyerVisible && c.tag === 'buyer_npc') continue;
         const dx = position.x - c.x;
         const dz = position.z - c.z;
         const minDist = radius + c.radius;

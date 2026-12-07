@@ -45,7 +45,6 @@ export interface ShopModalCallbacks {
   }>;
 }
 
-const GUARD_FLASHLIGHT_COSTS = [80, 160, 280, 450, 700] as const;
 const GUARD_BUY_DOG_COST = 150;
 const GUARD_DOG_UPGRADE_COSTS = [100, 200, 350, 550] as const;
 const GUARD_BOOTS_COSTS = [90, 180, 300, 480, 700] as const;
@@ -185,15 +184,8 @@ export class ShopModal {
     const u = profile.upgrades;
     const money = profile.money;
 
-    // 1. Flashlight Upgrade Card (Starts MAX 76m/32° right at Lv 0 -> 96m/42°!)
-    const flLvl = u.flashlightLevel;
-    const flMax = flLvl >= 5;
-    const flCost = flMax ? null : GUARD_FLASHLIGHT_COSTS[flLvl];
-    const flCanAfford = flCost !== null && money >= flCost && !this.isBusy;
-    const flCurText = `${76 + flLvl * 4}m · ${32 + flLvl * 2}°`;
-    const flNextText = flMax ? 'MAX' : `${76 + (flLvl + 1) * 4}m · ${32 + (flLvl + 1) * 2}°`;
-
-    // 2. Guard Dog Buy / Upgrade Card ($150 unlock -> Lv 1..5)
+    // 1. Guard Dog Buy / Upgrade Card ($150 unlock -> Lv 1..5)
+    // (Đèn pin Bảo Vệ đã mở sẵn mức MAX 76m · 32° ngay đầu trận!)
     const hasDog = u.hasDog;
     const dogLvl = hasDog ? Math.max(1, u.dogLevel) : 0;
     const dogMax = hasDog && dogLvl >= 5;
@@ -252,9 +244,10 @@ export class ShopModal {
         <!-- Header -->
         <div class="flex flex-wrap items-center justify-between gap-3 pb-3.5 border-b border-white/10">
           <div>
-            <div class="flex items-center gap-2.5">
+            <div class="flex flex-wrap items-center gap-2">
               <h2 class="text-lg font-extrabold tracking-wide text-sky-200">TRẠM TRANG BỊ PHE BẢO VỆ</h2>
               <span class="px-2 py-0.5 rounded-full text-[10px] font-bold uppercase bg-sky-500/20 text-sky-300 border border-sky-400/40">⏱️ Dùng trong trận (10 phút)</span>
+              <span class="px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-500/20 text-emerald-300 border border-emerald-400/40">🔦 Đèn pin MAX 76m · 32° (Mở sẵn)</span>
             </div>
             <p class="text-xs text-white/60 mt-0.5">Tiền & trang bị chỉ có hiệu lực trong trận hiện tại — Ván mới đặt lại từ $0!</p>
           </div>
@@ -297,48 +290,9 @@ export class ShopModal {
             </div>
           </div>
 
-          <!-- 4 Guard Upgrade Cards -->
-          <div class="grid grid-cols-1 md:grid-cols-2 gap-3.5">
-            <!-- CARD 1: FLASHLIGHT -->
-            <div class="rounded-2xl bg-white/5 border border-sky-400/25 p-4 flex flex-col justify-between gap-3">
-              <div>
-                <div class="flex items-start justify-between gap-2">
-                  <div class="flex items-center gap-2.5">
-                    <span class="text-2xl leading-none">🔦</span>
-                    <div>
-                      <div class="text-sm font-extrabold text-sky-100">Nâng Cấp Đèn Pin Xanh</div>
-                      <div class="text-[11px] text-white/55 font-mono">Cấp ${flLvl} / 5</div>
-                    </div>
-                  </div>
-                  <span class="text-[11px] font-mono px-2 py-0.5 rounded bg-sky-500/20 text-sky-200 border border-sky-400/35">${flCurText}</span>
-                </div>
-                <div class="flex items-center gap-1 mt-2">${makePips(flLvl)}</div>
-                <p class="text-xs text-white/65 mt-2 leading-relaxed">
-                  Đầu trận đã mở sẵn <strong class="text-emerald-300">đèn MAX 76m · 32°</strong> như Bot! Nâng thêm để siêu chiếu xa xuyên màn đêm (<strong class="text-sky-200">76m → 96m</strong>, góc <strong class="text-sky-200">32° → 42°</strong>).
-                </p>
-              </div>
-              <div class="flex items-center justify-between gap-2 pt-2.5 border-t border-white/10">
-                <div class="text-[11px] font-mono text-white/70">
-                  ${flMax ? '<span class="text-emerald-300 font-bold">Đã tối đa</span>' : `Kế tiếp: <span class="text-sky-300 font-bold">${flNextText}</span>`}
-                </div>
-                <button
-                  type="button"
-                  data-guard-buy="flashlightLevel"
-                  ${flMax || !flCanAfford ? 'disabled' : ''}
-                  class="px-3.5 py-1.5 rounded-xl text-xs font-extrabold font-mono transition ${
-                    flMax
-                      ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-400/30 cursor-default'
-                      : flCanAfford
-                        ? 'bg-gradient-to-r from-sky-400 to-cyan-300 hover:brightness-110 text-[#0c1220] shadow-[0_0_16px_rgba(56,189,248,0.35)] cursor-pointer'
-                        : 'bg-white/10 text-white/40 border border-white/10 cursor-not-allowed'
-                  }"
-                >
-                  ${flMax ? 'MAX' : this.isBusy ? '...' : `Nâng $${flCost}`}
-                </button>
-              </div>
-            </div>
-
-            <!-- CARD 2: GUARD DOG (BUY $150 -> UPGRADE LV 1..5) -->
+          <!-- 3 Guard Upgrade Cards (Flashlight is already MAX 76m from second 0!) -->
+          <div class="grid grid-cols-1 md:grid-cols-3 gap-3.5">
+            <!-- CARD 1: GUARD DOG (BUY $150 -> UPGRADE LV 1..5) -->
             <div class="rounded-2xl p-4 flex flex-col justify-between gap-3 border ${
               hasDog
                 ? 'bg-emerald-500/10 border-emerald-400/35'

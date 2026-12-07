@@ -33,6 +33,10 @@ interface RemoteAgent {
   };
   stunHalo?: THREE.Group;
   nametag: THREE.Sprite;
+  nametagCanvas: HTMLCanvasElement;
+  nametagTex: THREE.CanvasTexture;
+  renderedHp: number;
+  renderedMaxHp: number;
   beamMesh: THREE.Mesh;
   beamMat: THREE.MeshBasicMaterial;
 
@@ -154,21 +158,50 @@ export class RemotePlayerManager {
     }
   }
 
-  private createNametagSprite(username: string, role: PlayerRole): THREE.Sprite {
+  private createNametagSprite(
+    username: string,
+    role: PlayerRole,
+    hp: number,
+    maxHp: number
+  ): { sprite: THREE.Sprite; canvas: HTMLCanvasElement; tex: THREE.CanvasTexture } {
+    const isGuard = role === 'guard';
     const canvas = document.createElement('canvas');
     canvas.width = 256;
-    canvas.height = 64;
-    const ctx = canvas.getContext('2d')!;
+    canvas.height = isGuard ? 64 : 96;
+    const tex = new THREE.CanvasTexture(canvas);
+    tex.colorSpace = THREE.SRGBColorSpace;
+    this.paintNametagCanvas(canvas, tex, username, role, hp, maxHp);
 
+    const mat = new THREE.SpriteMaterial({
+      map: tex,
+      transparent: true,
+      depthTest: true,
+      fog: true,
+    });
+    const sprite = new THREE.Sprite(mat);
+    sprite.scale.set(2.25, isGuard ? 0.56 : 0.84, 1);
+    sprite.position.set(0, isGuard ? 2.55 : 2.62, 0);
+    return { sprite, canvas, tex };
+  }
+
+  private paintNametagCanvas(
+    canvas: HTMLCanvasElement,
+    tex: THREE.CanvasTexture,
+    username: string,
+    role: PlayerRole,
+    hp: number,
+    maxHp: number
+  ): void {
+    const ctx = canvas.getContext('2d')!;
     const isGuard = role === 'guard';
     ctx.clearRect(0, 0, canvas.width, canvas.height);
 
     // Rounded dark pill with role border
     const rx = 8;
-    const ry = 10;
+    const ry = isGuard ? 10 : 6;
     const rw = 240;
     const rh = 44;
-    ctx.fillStyle = isGuard ? 'rgba(12, 26, 48, 0.88)' : 'rgba(34, 24, 12, 0.88)';
+    ctx.fillStyle = isGuard ? 'rgba(12, 26, 48, 0.88)' : 'rgba(34, 24, 12, 0.90)';
     ctx.strokeStyle = isGuard ? '#38bdf8' : '#fbbf24';
     ctx.lineWidth = 3;
     ctx.beginPath();
@@ -182,20 +215,41 @@ export class RemotePlayerManager {
     ctx.font = 'bold 22px system-ui, -apple-system, Segoe UI, sans-serif';
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
-    ctx.fillText(label, canvas.width / 2, canvas.height / 2 + 1);
+    ctx.fillText(label, canvas.width / 2, ry + rh / 2 + 1);
 
-    const tex = new THREE.CanvasTexture(canvas);
-    tex.colorSpace = THREE.SRGBColorSpace;
-    const mat = new THREE.SpriteMaterial({
-      map: tex,
-      transparent: true,
-      depthTest: true,
-      fog: true,
-    });
-    const sprite = new THREE.Sprite(mat);
-    sprite.scale.set(2.2, 0.55, 1);
-    sprite.position.set(0, 2.55, 0);
-    return sprite;
+    // Live HP Bar directly beneath every Human Thief's nametag!
+    if (!isGuard) {
+      const safeMax = Math.max(1, Math.round(maxHp));
+      const safeHp = Math.max(0, Math.min(safeMax, Math.round(hp)));
+      const ratio = safeHp / safeMax;
+
+      const bx = 20;
+      const by = 58;
+      const bw = 216;
+      const bh = 25;
+      ctx.fillStyle = 'rgba(10, 12, 20, 0.92)';
+      ctx.strokeStyle = 'rgba(255, 255, 255, 0.5)';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.roundRect(bx, by, bw, bh, 8);
+      ctx.fill();
+      ctx.stroke();
+
+      if (ratio > 0) {
+        ctx.fillStyle = ratio > 0.6 ? '#22c55e' : ratio > 0.3 ? '#f59e0b' : '#ef4444';
+        ctx.beginPath();
+        ctx.roundRect(bx + 2, by + 2, Math.max(6, (bw - 4) * ratio), bh - 4, 6);
+        ctx.fill();
+      }
+
+      ctx.fillStyle = '#ffffff';
+      ctx.font = 'bold 14px ui-monospace, SFMono-Regular, monospace';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(`${safeHp} / ${safeMax} HP`, canvas.width / 2, by + bh / 2 + 0.5);
+    }
+
+    tex.needsUpdate = true;
   }
 
   public addOrUpdatePlayer(serialized: SerializedRoomPlayer, selfSocketId: string | null): void {
@@ -216,6 +270,22 @@ export class RemotePlayerManager {
         existing.targetPos.set(serialized.state.x, serialized.state.y, serialized.state.z);
         existing.targetYaw = serialized.state.yaw;
         existing.state = serialized.state;
+        if (existing.role === 'thief') {
+          const rHp = Math.round(serialized.state.hp);
+          const rMax = Math.max(1, Math.round(serialized.state.maxHp));
+          if (rHp !== existing.renderedHp || rMax !== existing.renderedMaxHp) {
+            existing.renderedHp = rHp;
+            existing.renderedMaxHp = rMax;
+            this.paintNametagCanvas(
+              existing.nametagCanvas,
+              existing.nametagTex,
+              existing.username,
+              existing.role,
+              rHp,
+              rMax
+            );
+          }
+        }
         return;
       }
     }
@@ -226,7 +296,10 @@ export class RemotePlayerManager {
       : null;
     const rig: HumanoidRig = npcRig ?? ProceduralAssets.createPlayerModel();
 
-    const nametag = this.createNametagSprite(serialized.username, serialized.role);
+    const initHp = Math.round(serialized.state.hp);
+    const initMaxHp = Math.max(1, Math.round(serialized.state.maxHp));
+    const tag = this.createNametagSprite(serialized.username, serialized.role, initHp, initMaxHp);
+    const nametag = tag.sprite;
     rig.group.add(nametag);
 
     // Subtle ground role ring so Guards (cyan) vs Thieves (amber) are unmistakable in darkness
@@ -287,6 +360,10 @@ export class RemotePlayerManager {
       gltfProps,
       stunHalo,
       nametag,
+      nametagCanvas: tag.canvas,
+      nametagTex: tag.tex,
+      renderedHp: initHp,
+      renderedMaxHp: initMaxHp,
       beamMesh,
       beamMat,
       currentPos: startPos.clone(),
@@ -788,10 +865,28 @@ export class RemotePlayerManager {
     return out;
   }
 
-  public getPlayerPosition(socketId: string): { x: number; z: number } | null {
+  public applyImmediateThiefHp(socketId: string, remainingHp: number): void {
+    const a = this.remotes.get(socketId);
+    if (!a || a.role !== 'thief') return;
+    const rHp = Math.max(0, Math.round(remainingHp));
+    a.state.hp = rHp;
+    if (rHp !== a.renderedHp) {
+      a.renderedHp = rHp;
+      this.paintNametagCanvas(
+        a.nametagCanvas,
+        a.nametagTex,
+        a.username,
+        a.role,
+        rHp,
+        a.renderedMaxHp
+      );
+    }
+  }
+
+  public getPlayerPosition(socketId: string): { x: number; y: number; z: number } | null {
     const a = this.remotes.get(socketId);
     if (!a) return null;
-    return { x: a.currentPos.x, z: a.currentPos.z };
+    return { x: a.currentPos.x, y: a.currentPos.y, z: a.currentPos.z };
   }
 
   public getRemoteCount(): number {

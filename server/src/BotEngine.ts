@@ -668,12 +668,12 @@ export class BotEngine {
       const horizDistSq = dx * dx + dz * dz;
       const relY = by - tb.y;
 
-      // Head hitbox (top of 1.70m character: relY 1.26m..1.92m, radius 0.48m)
-      if (relY >= 1.26 && relY <= 1.92 && horizDistSq <= 0.48 * 0.48) {
+      // Head hitbox (top of 1.70m character: relY 1.24m..1.98m, radius 0.52m)
+      if (relY >= 1.24 && relY <= 1.98 && horizDistSq <= 0.52 * 0.52) {
         return { bot: tb, isHeadshot: true };
       }
-      // Body hitbox (feet to shoulders: relY -0.1m..1.32m, radius 0.68m)
-      if (relY >= -0.1 && relY <= 1.32 && horizDistSq <= 0.68 * 0.68) {
+      // Body hitbox (feet to shoulders: relY -0.15m..1.34m, radius 0.78m)
+      if (relY >= -0.15 && relY <= 1.34 && horizDistSq <= 0.78 * 0.78) {
         return { bot: tb, isHeadshot: false };
       }
     }

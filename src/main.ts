@@ -6,7 +6,7 @@ import { GameState } from './game/GameState';
 import { NPCManager, type PlayerStealthInput } from './game/NPCManager';
 import { OfflineThiefBotManager } from './game/OfflineThiefBotManager';
 import { OnlineBotManager } from './game/OnlineBotManager';
-import { Player } from './game/Player';
+import { Player, type GuardAimHitInfo, type GuardAimResolution } from './game/Player';
 import { PlayerDogManager } from './game/PlayerDogManager';
 import { RemotePlayerManager } from './game/RemotePlayerManager';
 import { TacticalManager } from './game/TacticalManager';
@@ -586,64 +586,97 @@ function bootstrap(): void {
   const guardAimOutVec = new THREE.Vector3();
 
   /**
-   * Resolves the EXACT 3D point under the Guard's center FPS crosshair ray
-   * (zero parallax on Thief heads, torsos, decoy clones, or ground plane).
+   * Resolves the EXACT 3D point & hit target under the Guard's center FPS crosshair ray
+   * (zero parallax + lag-compensated hitscan lock on visible Thief heads, torsos & decoy clones).
    */
-  const resolveGuardAimPoint = (
+  const resolveGuardAim = (
     rayOrigin: THREE.Vector3,
-    rayDir: THREE.Vector3
-  ): THREE.Vector3 => {
-    let bestT = 68;
+    rayDir: THREE.Vector3,
+    minCameraT: number
+  ): GuardAimResolution => {
+    let bestT = 76;
+    let bestHit: GuardAimHitInfo | undefined;
 
-    const testSphere = (cx: number, cy: number, cz: number, r: number) => {
+    const raySphereT = (cx: number, cy: number, cz: number, r: number): number | null => {
       const ocx = rayOrigin.x - cx;
       const ocy = rayOrigin.y - cy;
       const ocz = rayOrigin.z - cz;
       const b = ocx * rayDir.x + ocy * rayDir.y + ocz * rayDir.z;
       const c = ocx * ocx + ocy * ocy + ocz * ocz - r * r;
       const disc = b * b - c;
-      if (disc < 0) return;
-      const tHit = -b - Math.sqrt(disc);
-      if (tHit > 0.55 && tHit < bestT) {
-        bestT = tHit;
+      if (disc < 0) return null;
+      const sqrtD = Math.sqrt(disc);
+      let tHit = -b - sqrtD;
+      if (tHit < minCameraT) {
+        tHit = -b + sqrtD;
       }
+      return tHit >= minCameraT ? tHit : null;
     };
 
-    const testHumanoid = (x: number, y: number, z: number) => {
-      // Head sphere (matches server Head hitbox relY 1.26..1.92, r=0.48)
-      testSphere(x, y + 1.56, z, 0.45);
-      // Upper & lower torso spheres
-      testSphere(x, y + 0.96, z, 0.54);
-      testSphere(x, y + 0.44, z, 0.48);
+    const testHumanoid = (
+      id: string,
+      kind: 'human' | 'bot' | 'clone',
+      x: number,
+      y: number,
+      z: number
+    ) => {
+      if (!world.hasLineOfSight(player.position.x, player.position.z, x, z)) return;
+
+      // Head sphere (matches server Head hitbox) + Upper & lower body spheres
+      const tHead = raySphereT(x, y + 1.56, z, 0.48);
+      const tChest = raySphereT(x, y + 1.02, z, 0.58);
+      const tLegs = raySphereT(x, y + 0.48, z, 0.52);
+
+      let tBody: number | null = null;
+      if (tChest !== null) tBody = tChest;
+      if (tLegs !== null && (tBody === null || tLegs < tBody)) tBody = tLegs;
+
+      // Prioritize Headshot cleanly when aiming at the head (even at slight downward pitch!)
+      if (tHead !== null && (tBody === null || tHead <= tBody + 0.35)) {
+        if (tHead < bestT) {
+          bestT = tHead;
+          bestHit = { targetId: id, targetKind: kind, isHeadshot: kind !== 'clone' };
+        }
+        return;
+      }
+      if (tBody !== null && tBody < bestT) {
+        bestT = tBody;
+        bestHit = { targetId: id, targetKind: kind, isHeadshot: false };
+      }
     };
 
     if (isOnlineConnected) {
       const humanThieves = remotePlayerManager.getRemoteThiefTargets();
       for (let i = 0; i < humanThieves.length; i++) {
         const t = humanThieves[i];
-        testHumanoid(t.x, t.y, t.z);
+        if (t.isHiddenInBush) continue;
+        testHumanoid(t.socketId, 'human', t.x, t.y, t.z);
       }
       const botThieves = onlineBotManager.getBotThiefTargets();
       for (let i = 0; i < botThieves.length; i++) {
         const t = botThieves[i];
-        testHumanoid(t.x, t.y, t.z);
+        if (t.isHiddenInBush) continue;
+        testHumanoid(t.socketId, 'bot', t.x, t.y, t.z);
       }
     }
     const clones = tacticalManager.getCloneAimTargets();
     for (let i = 0; i < clones.length; i++) {
       const cl = clones[i];
-      testHumanoid(cl.x, cl.y, cl.z);
+      testHumanoid(cl.id, 'clone', cl.x, cl.y, cl.z);
     }
 
     // Fallback ground plane intersection if aiming downward with no thief under crosshair
-    if (bestT >= 67.9 && rayDir.y < -0.005) {
+    if (!bestHit && rayDir.y < -0.005) {
       const tGround = -rayOrigin.y / rayDir.y;
-      if (tGround > 1.2 && tGround < bestT) {
+      if (tGround > minCameraT + 0.5 && tGround < bestT) {
         bestT = tGround;
       }
     }
 
-    return guardAimOutVec.copy(rayOrigin).addScaledVector(rayDir, bestT);
+    return {
+      point: guardAimOutVec.copy(rayOrigin).addScaledVector(rayDir, bestT),
+      hitTarget: bestHit,
+    };
   };
 
   // 7. Spawn Low-Poly 3rd-person / Guard FPS Player (Thief or Playable Guard)
@@ -654,7 +687,7 @@ function bootstrap(): void {
     world,
     gameState,
     {
-      resolveGuardAimPoint,
+      resolveGuardAim,
       onFootstep: (isSprinting) => {
         audio.playFootstep(isSprinting);
       },
@@ -738,11 +771,11 @@ function bootstrap(): void {
           );
         }
       },
-      onGuardShoot: (origin, dir, speed) => {
+      onGuardShoot: (origin, dir, speed, aimHit) => {
         audio.playFpsRifleShot();
         hud.triggerFpsCrosshairKick();
         if (isOnlineConnected) {
-          socketClient.emitShoot(origin, dir, speed);
+          socketClient.emitShoot(origin, dir, speed, aimHit);
         }
       },
       onPointerLockChange: (locked, byBrowserEscape) => {
@@ -895,7 +928,9 @@ function bootstrap(): void {
       } else {
         player.setRole('guard', activeGuardProfile.upgrades);
       }
-
+      // Secret Thief Shop is ONLY visible to Thieves — completely hidden from Guards in 3D & Minimap!
+      world.setBuyerVisible(payload.role === 'thief');
+      hud.resetMinimapCache();
       engine.setNightVisibilityRange(player.flashlightRange);
       player.spawnAt(
         world.getSpawnPointForRole(payload.role),
@@ -1070,7 +1105,24 @@ function bootstrap(): void {
         activeGuardProfile = hit.guardProfile;
         hud.updateGuardProfile(hit.guardProfile);
         shopModal.updateGuardProfile(hit.guardProfile);
-        hud.triggerHitmarker(isHeadshot, hit.appliedDamage);
+
+        // Immediately shrink the target's 3D HP bar & pop a floating damage number over their head!
+        onlineBotManager.applyImmediateThiefHp(hit.victimSocketId, hit.remainingHp);
+        remotePlayerManager.applyImmediateThiefHp(hit.victimSocketId, hit.remainingHp);
+        const victimPos =
+          remotePlayerManager.getPlayerPosition(hit.victimSocketId) ??
+          onlineBotManager.getThiefWorldPosition(hit.victimSocketId);
+        if (victimPos) {
+          tacticalManager.spawnDamagePopup(
+            victimPos.x,
+            victimPos.y,
+            victimPos.z,
+            hit.appliedDamage,
+            isHeadshot
+          );
+        }
+
+        hud.triggerHitmarker(isHeadshot, hit.appliedDamage, hit.remainingHp);
         audio.playHitmarker(isHeadshot);
         if (hit.killed) {
           audio.playCashRegister();
@@ -1201,6 +1253,8 @@ function bootstrap(): void {
         playerDogManager.clearAll();
       }
 
+      world.setBuyerVisible(player.role === 'thief');
+      hud.resetMinimapCache();
       engine.setNightVisibilityRange(player.flashlightRange);
       hud.updateGuardProfile(freshGuard);
       shopModal.updateGuardProfile(freshGuard);
@@ -1329,6 +1383,8 @@ function bootstrap(): void {
       offlineCropsInMatch = 0;
       offlineDuriansInMatch = 0;
       player.setRole('thief');
+      world.setBuyerVisible(true);
+      hud.resetMinimapCache();
       player.setCharacterModel(characterModel);
       player.spawnAt(world.getSpawnPointForRole('thief'), true);
       engine.setNightVisibilityRange(player.flashlightRange);
@@ -1860,6 +1916,7 @@ function bootstrap(): void {
           whistleMarks: tacticalManager.getWhistleMarks(),
           smokes: latestTacticalSnapshot.smokes,
           traps: latestTacticalSnapshot.traps,
+          hasLineOfSight: (x1, z1, x2, z2) => world.hasLineOfSight(x1, z1, x2, z2),
         }
       );
 

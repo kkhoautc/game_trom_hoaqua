@@ -29,6 +29,17 @@ interface LocalGuardBullet {
   maxAge: number;
 }
 
+export interface GuardAimHitInfo {
+  targetId: string;
+  targetKind: 'human' | 'bot' | 'clone';
+  isHeadshot: boolean;
+}
+
+export interface GuardAimResolution {
+  point: THREE.Vector3;
+  hitTarget?: GuardAimHitInfo;
+}
+
 export interface PlayerCallbacks {
   onFootstep?: (isSprinting: boolean) => void;
   onShopInteract?: () => void;
@@ -49,12 +60,14 @@ export interface PlayerCallbacks {
   onGuardShoot?: (
     origin: { x: number; y: number; z: number },
     dir: { x: number; y: number; z: number },
-    speed: number
+    speed: number,
+    aimHit?: GuardAimHitInfo
   ) => void;
-  resolveGuardAimPoint?: (
+  resolveGuardAim?: (
     rayOrigin: THREE.Vector3,
-    rayDir: THREE.Vector3
-  ) => THREE.Vector3 | null;
+    rayDir: THREE.Vector3,
+    minCameraT: number
+  ) => GuardAimResolution | null;
   onPointerLockChange?: (locked: boolean, byBrowserEscape: boolean) => void;
 }
 
@@ -460,15 +473,14 @@ export class Player {
   public updateGuardUpgrades(guardUpgrades: GuardUpgrades): void {
     this.guardUpgrades = { ...guardUpgrades };
     if (this.role !== 'guard') return;
-    const fl = this.guardUpgrades.flashlightLevel;
-    // Guard starts at MAX 76m / 32° flashlight right at Lv.0 (upgrades scale up to 96m / 42°!)
-    this.flashlightRange = 76 + fl * 4;
-    this.flashlightHalfAngle = THREE.MathUtils.degToRad(32 + fl * 2);
+    // Guard flashlight is permanently MAXED at 76m / 32° right from match start!
+    this.flashlightRange = 76;
+    this.flashlightHalfAngle = THREE.MathUtils.degToRad(32);
     this.gunMaxCooldown = (155 - Math.max(0, Math.min(5, this.guardUpgrades.gunLevel)) * 11) / 1000;
-    this.flashlight.intensity = 185 + fl * 15;
+    this.flashlight.intensity = 190;
     this.flashlight.distance = this.flashlightRange;
     this.flashlight.angle = this.flashlightHalfAngle;
-    this.flashlight.shadow.camera.far = Math.min(98, this.flashlightRange + 1);
+    this.flashlight.shadow.camera.far = 78;
     this.flashlight.shadow.camera.updateProjectionMatrix();
     this.gameState.stamina = Math.min(this.getMaxStamina(), this.gameState.stamina + 20);
     this.updateFlashlight();
@@ -515,10 +527,9 @@ export class Player {
     this.harvestPrompt = { kind: 'none', progress: 0 };
 
     if (role === 'guard') {
-      const fl = this.guardUpgrades.flashlightLevel;
-      // Guard starts with MAX 76m / 32° flashlight right from second 0!
-      this.flashlightRange = 76 + fl * 4; // 76m -> 96m
-      this.flashlightHalfAngle = THREE.MathUtils.degToRad(32 + fl * 2); // 32° -> 42°
+      // Guard starts with permanent MAX 76m / 32° tactical flashlight right from second 0!
+      this.flashlightRange = 76;
+      this.flashlightHalfAngle = THREE.MathUtils.degToRad(32);
       this.gunMaxCooldown = (155 - Math.max(0, Math.min(5, this.guardUpgrades.gunLevel)) * 11) / 1000;
       this.gunCooldown = 0;
       this.gunAimTimer = 0;
@@ -532,10 +543,10 @@ export class Player {
       this.cameraInitialized = false;
       this.isFlashlightOn = true; // Guard defaults with MAX cyan tactical flashlight ON!
       this.flashlight.color.setHex(0x9ceeff);
-      this.flashlight.intensity = 185 + fl * 15;
+      this.flashlight.intensity = 190;
       this.flashlight.distance = this.flashlightRange;
       this.flashlight.angle = this.flashlightHalfAngle;
-      this.flashlight.shadow.camera.far = Math.min(98, this.flashlightRange + 1);
+      this.flashlight.shadow.camera.far = 78;
       this.flashlight.shadow.camera.updateProjectionMatrix();
       this.slashArcMesh.visible = false;
       this.gameState.stamina = this.getMaxStamina();
@@ -724,11 +735,20 @@ export class Player {
     this.gunAimTimer = 0.28;
     this.gltfCharacter?.animator.playOneShot('shoot', 0.2);
 
-    // 1. Exact FPS crosshair ray straight out of the screen center (zero vertical/horizontal parallax!)
+    // 1. Exact FPS crosshair ray straight out of the screen center (only hits targets IN FRONT of Guard!)
     this.camera.getWorldDirection(this.aimRayDir).normalize();
-    const resolvedAim = this.callbacks.resolveGuardAimPoint?.(this.camera.position, this.aimRayDir);
-    if (resolvedAim) {
-      this.aimTargetPoint.copy(resolvedAim);
+    const camToPlayerDist = Math.hypot(
+      this.camera.position.x - this.position.x,
+      this.camera.position.z - this.position.z
+    );
+    const minCameraT = Math.max(0.4, camToPlayerDist - 0.55);
+    const resolved = this.callbacks.resolveGuardAim?.(
+      this.camera.position,
+      this.aimRayDir,
+      minCameraT
+    );
+    if (resolved) {
+      this.aimTargetPoint.copy(resolved.point);
     } else {
       this.aimTargetPoint
         .copy(this.camera.position)
@@ -753,8 +773,8 @@ export class Player {
 
     // 3. Converge bullet directly onto the EXACT head/body pixel under the FPS crosshair!
     this.shotDir.subVectors(this.aimTargetPoint, this.shotOrigin);
-    if (this.shotDir.lengthSq() < 0.04 || this.shotDir.dot(this.aimRayDir) < 0.25) {
-      // Point-blank safety: fire straight along the crosshair ray from chest/eye height
+    const rawLen = this.shotDir.length();
+    if (rawLen < 0.25) {
       this.shotOrigin.set(
         this.position.x + camRightX * 0.18,
         this.position.y + 1.46,
@@ -762,7 +782,15 @@ export class Player {
       );
       this.shotDir.copy(this.aimRayDir);
     } else {
-      this.shotDir.normalize();
+      this.shotDir.divideScalar(rawLen);
+      if (this.shotDir.dot(this.aimRayDir) < 0.25) {
+        this.shotOrigin.set(
+          this.position.x + camRightX * 0.18,
+          this.position.y + 1.46,
+          this.position.z + camRightZ * 0.18
+        );
+        this.shotDir.copy(this.aimRayDir);
+      }
     }
 
     // Subtle crisp vertical FPS recoil kick (smaller while holding Right-Click ADS)
@@ -787,7 +815,8 @@ export class Player {
     this.callbacks.onGuardShoot?.(
       { x: this.shotOrigin.x, y: this.shotOrigin.y, z: this.shotOrigin.z },
       { x: this.shotDir.x, y: this.shotDir.y, z: this.shotDir.z },
-      speed
+      speed,
+      resolved?.hitTarget
     );
     return true;
   }
@@ -1761,29 +1790,6 @@ export class Player {
           Math.max(0.55, anchorY - fwdY * effectiveDist),
           anchorZ - fwdZ * effectiveDist
         );
-
-        // Lightweight Spring-Arm check near Buyer structure
-        const dxBuyer = this.position.x - this.world.safeZoneCenter.x;
-        const dzBuyer = this.position.z - this.world.safeZoneCenter.z;
-        if (this.world.cameraObstacles.length > 0 && dxBuyer * dxBuyer + dzBuyer * dzBuyer < 16 * 16) {
-          this.cameraLookTarget.set(anchorX, anchorY, anchorZ);
-          this.cameraRayDir.subVectors(this.desiredCameraPos, this.cameraLookTarget);
-          const fullDist = this.cameraRayDir.length();
-          if (fullDist > 0.4) {
-            this.cameraRayDir.divideScalar(fullDist);
-            this.cameraRaycaster.set(this.cameraLookTarget, this.cameraRayDir);
-            this.cameraRaycaster.near = 0.2;
-            this.cameraRaycaster.far = fullDist;
-            const hits = this.cameraRaycaster.intersectObjects(this.world.cameraObstacles, true);
-            if (hits.length > 0) {
-              const safeDist = Math.max(0.9, hits[0].distance - 0.35);
-              this.desiredCameraPos
-                .copy(this.cameraLookTarget)
-                .addScaledVector(this.cameraRayDir, safeDist);
-              this.desiredCameraPos.y = Math.max(0.55, this.desiredCameraPos.y);
-            }
-          }
-        }
       }
 
       if (!this.cameraInitialized || isFirstPerson) {

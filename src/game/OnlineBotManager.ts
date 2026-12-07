@@ -71,6 +71,10 @@ interface OnlineThiefBotView {
   slashTimer: number;
   wasAttacking: boolean;
   nametag: THREE.Sprite;
+  nametagCanvas: HTMLCanvasElement;
+  nametagTex: THREE.CanvasTexture;
+  renderedHp: number;
+  renderedMaxHp: number;
   beamMesh: THREE.Mesh;
   beamMat: THREE.MeshBasicMaterial;
   currentPos: THREE.Vector3;
@@ -154,29 +158,18 @@ export class OnlineBotManager {
     }
   }
 
-  private createBotNametag(label: string): THREE.Sprite {
+  private createBotNametag(
+    label: string,
+    hp: number,
+    maxHp: number
+  ): { sprite: THREE.Sprite; canvas: HTMLCanvasElement; tex: THREE.CanvasTexture } {
     const canvas = document.createElement('canvas');
     canvas.width = 256;
-    canvas.height = 60;
-    const ctx = canvas.getContext('2d')!;
-    ctx.clearRect(0, 0, canvas.width, canvas.height);
-
-    ctx.fillStyle = 'rgba(38, 26, 10, 0.88)';
-    ctx.strokeStyle = '#fbbf24';
-    ctx.lineWidth = 2.8;
-    ctx.beginPath();
-    ctx.roundRect(10, 9, 236, 42, 13);
-    ctx.fill();
-    ctx.stroke();
-
-    ctx.fillStyle = '#fde68a';
-    ctx.font = 'bold 20px system-ui, -apple-system, Segoe UI, sans-serif';
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'middle';
-    ctx.fillText(label.slice(0, 18), canvas.width / 2, canvas.height / 2 + 1);
-
+    canvas.height = 92;
     const tex = new THREE.CanvasTexture(canvas);
     tex.colorSpace = THREE.SRGBColorSpace;
+    this.paintThiefNametag(canvas, tex, label, hp, maxHp);
+
     const mat = new THREE.SpriteMaterial({
       map: tex,
       transparent: true,
@@ -184,9 +177,67 @@ export class OnlineBotManager {
       fog: true,
     });
     const sprite = new THREE.Sprite(mat);
-    sprite.scale.set(2.15, 0.5, 1);
-    sprite.position.set(0, 2.48, 0);
-    return sprite;
+    sprite.scale.set(2.25, 0.8, 1);
+    sprite.position.set(0, 2.58, 0);
+    return { sprite, canvas, tex };
+  }
+
+  private paintThiefNametag(
+    canvas: HTMLCanvasElement,
+    tex: THREE.CanvasTexture,
+    label: string,
+    hp: number,
+    maxHp: number
+  ): void {
+    const ctx = canvas.getContext('2d')!;
+    const safeMax = Math.max(1, Math.round(maxHp));
+    const safeHp = Math.max(0, Math.min(safeMax, Math.round(hp)));
+    const ratio = safeHp / safeMax;
+
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+
+    // Name pill
+    ctx.fillStyle = 'rgba(38, 22, 12, 0.90)';
+    ctx.strokeStyle = ratio <= 0.35 ? '#fb7185' : '#fbbf24';
+    ctx.lineWidth = 2.8;
+    ctx.beginPath();
+    ctx.roundRect(10, 6, 236, 42, 12);
+    ctx.fill();
+    ctx.stroke();
+
+    ctx.fillStyle = '#fde68a';
+    ctx.font = 'bold 20px system-ui, -apple-system, Segoe UI, sans-serif';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(label.slice(0, 18), canvas.width / 2, 27);
+
+    // Vivid live HP Bar right beneath name so Guards immediately see every point of HP drop!
+    const bx = 22;
+    const by = 56;
+    const bw = 212;
+    const bh = 24;
+    ctx.fillStyle = 'rgba(10, 12, 20, 0.92)';
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.45)';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.roundRect(bx, by, bw, bh, 8);
+    ctx.fill();
+    ctx.stroke();
+
+    if (ratio > 0) {
+      ctx.fillStyle = ratio > 0.6 ? '#22c55e' : ratio > 0.3 ? '#f59e0b' : '#ef4444';
+      ctx.beginPath();
+      ctx.roundRect(bx + 2, by + 2, Math.max(6, (bw - 4) * ratio), bh - 4, 6);
+      ctx.fill();
+    }
+
+    ctx.fillStyle = '#ffffff';
+    ctx.font = 'bold 14px ui-monospace, SFMono-Regular, monospace';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(`${safeHp} / ${safeMax} HP`, canvas.width / 2, by + bh / 2 + 0.5);
+
+    tex.needsUpdate = true;
   }
 
   public syncSnapshot(snapshot: RoomBotsSnapshot): void {
@@ -235,6 +286,13 @@ export class OnlineBotManager {
         existing.targetPos.set(tb.x, tb.y, tb.z);
         existing.targetYaw = tb.yaw;
         existing.data = tb;
+        const rHp = Math.round(tb.hp);
+        const rMax = Math.max(1, Math.round(tb.maxHp));
+        if (rHp !== existing.renderedHp || rMax !== existing.renderedMaxHp) {
+          existing.renderedHp = rHp;
+          existing.renderedMaxHp = rMax;
+          this.paintThiefNametag(existing.nametagCanvas, existing.nametagTex, existing.name, rHp, rMax);
+        }
       } else {
         this.spawnThiefBot(tb);
       }
@@ -369,7 +427,10 @@ export class OnlineBotManager {
 
   private spawnThiefBot(data: SerializedThiefBot): void {
     const rig = ProceduralAssets.createPlayerModel();
-    const nametag = this.createBotNametag(data.name);
+    const initHp = Math.round(data.hp);
+    const initMaxHp = Math.max(1, Math.round(data.maxHp));
+    const tag = this.createBotNametag(data.name, initHp, initMaxHp);
+    const nametag = tag.sprite;
     rig.group.add(nametag);
     rig.group.add(ProceduralAssets.createRoleGroundRing(0xfbbf24, 0.42, 0.56, 0.42));
 
@@ -433,6 +494,10 @@ export class OnlineBotManager {
       slashTimer: 0,
       wasAttacking: false,
       nametag,
+      nametagCanvas: tag.canvas,
+      nametagTex: tag.tex,
+      renderedHp: initHp,
+      renderedMaxHp: initMaxHp,
       beamMesh,
       beamMat,
       currentPos: pos.clone(),
@@ -810,6 +875,24 @@ export class OnlineBotManager {
 
   public getGuardSensorAlert(): GuardSensorAlert {
     return this.latestSensorAlert;
+  }
+
+  /** Immediately updates a Bot Thief's 3D HP bar on `pvp:hit` without waiting for the next 80ms bot broadcast. */
+  public applyImmediateThiefHp(botId: string, remainingHp: number): void {
+    const tb = this.thiefBots.get(botId);
+    if (!tb) return;
+    const rHp = Math.max(0, Math.round(remainingHp));
+    tb.data.hp = rHp;
+    if (rHp !== tb.renderedHp) {
+      tb.renderedHp = rHp;
+      this.paintThiefNametag(tb.nametagCanvas, tb.nametagTex, tb.name, rHp, tb.renderedMaxHp);
+    }
+  }
+
+  public getThiefWorldPosition(botId: string): { x: number; y: number; z: number } | null {
+    const tb = this.thiefBots.get(botId);
+    if (!tb) return null;
+    return { x: tb.currentPos.x, y: tb.currentPos.y, z: tb.currentPos.z };
   }
 
   /** Returns all alive Online Bot Thieves (including those hiding in bushes -> Wolves sniff them!). */
