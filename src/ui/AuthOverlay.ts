@@ -44,7 +44,6 @@ export interface AuthOverlayCallbacks {
   onGuestUpgraded?: (data: GuestUpgradeSuccess) => void;
   onCloseUpgradeInMatch?: () => void;
   onOpenLeaderboard?: () => void;
-  onOpenDonate?: () => void;
   onOpenGuide?: () => void;
   onCancelMatchmaking?: () => void;
 }
@@ -803,7 +802,7 @@ export class AuthOverlay {
           </button>
         </form>
 
-        <div class="mt-4 pt-3 border-t border-white/10 grid grid-cols-3 gap-1.5">
+        <div class="mt-4 pt-3 border-t border-white/10 grid grid-cols-2 gap-1.5">
           <button
             type="button"
             id="auth-offline-btn"
@@ -820,15 +819,6 @@ export class AuthOverlay {
           >
             <span>🏆</span>
             <span>BXH</span>
-          </button>
-          <button
-            type="button"
-            id="auth-donate-btn"
-            class="py-2 px-1.5 rounded-xl bg-pink-500/22 hover:bg-pink-500/36 border border-pink-400/55 text-[11px] font-extrabold text-pink-100 tracking-wide transition cursor-pointer flex items-center justify-center gap-1 shadow-[0_0_16px_rgba(236,72,153,0.22)]"
-            title="Ủng hộ tác giả qua VietQR MB Bank"
-          >
-            <span>💝</span>
-            <span>Donate</span>
           </button>
         </div>
       </div>
@@ -1117,14 +1107,6 @@ export class AuthOverlay {
               title="Xem hướng dẫn cách chơi & phím tắt"
             >
               📖 Hướng dẫn
-            </button>
-            <button
-              type="button"
-              id="role-donate-btn"
-              class="px-3 py-1.5 rounded-xl bg-pink-500/22 hover:bg-pink-500/36 border border-pink-400/55 text-xs font-extrabold text-pink-100 cursor-pointer transition"
-              title="Ủng hộ tác giả qua VietQR MB Bank"
-            >
-              💝 Donate
             </button>
             <button
               type="button"
@@ -1462,10 +1444,6 @@ export class AuthOverlay {
         this.callbacks.onOpenLeaderboard?.();
       });
 
-      document.getElementById('auth-donate-btn')?.addEventListener('click', () => {
-        this.callbacks.onOpenDonate?.();
-      });
-
       const form = document.getElementById('auth-form') as HTMLFormElement | null;
       form?.addEventListener('submit', (e) => {
         e.preventDefault();
@@ -1532,10 +1510,6 @@ export class AuthOverlay {
 
       document.getElementById('role-guide-btn')?.addEventListener('click', () => {
         this.callbacks.onOpenGuide?.();
-      });
-
-      document.getElementById('role-donate-btn')?.addEventListener('click', () => {
-        this.callbacks.onOpenDonate?.();
       });
 
       document.getElementById('role-leaderboard-btn')?.addEventListener('click', () => {

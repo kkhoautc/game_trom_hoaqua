@@ -24,7 +24,6 @@ import type {
   TacticalWorldSnapshot,
 } from './types';
 import { AuthOverlay, type OnlineSessionSelection } from './ui/AuthOverlay';
-import { DonateModal } from './ui/DonateModal';
 import { GuideModal } from './ui/GuideModal';
 import { HUD } from './ui/HUD';
 import { LeaderboardModal } from './ui/LeaderboardModal';
@@ -129,7 +128,6 @@ function bootstrap(): void {
   let leaderboardModal!: LeaderboardModal;
   let matchSummaryModal!: MatchSummaryModal;
   let pauseMenuModal!: PauseMenuModal;
-  let donateModal!: DonateModal;
   let guideModal!: GuideModal;
   let hud!: HUD;
   let touchControls!: TouchControls;
@@ -469,12 +467,6 @@ function bootstrap(): void {
     },
     onExitMatch: () => {
       exitMatchToLobby('Đã thoát trận về sảnh chờ.');
-    },
-  });
-  donateModal = new DonateModal(hudRoot, {
-    onCopied: (msg) => {
-      audio.playCashRegister();
-      hud.pushToast(msg, 'crop');
     },
   });
   guideModal = new GuideModal(hudRoot, {
@@ -835,7 +827,6 @@ function bootstrap(): void {
           !leaderboardModal.isOpen() &&
           !pauseMenuModal.isOpen() &&
           !hud.isEmoteMenuOpen() &&
-          !donateModal.isOpen() &&
           !guideModal.isOpen()
         ) {
           pauseMenuModal.open();
@@ -936,7 +927,6 @@ function bootstrap(): void {
     onRoomInit: (payload) => {
       authOverlay.hide();
       pauseMenuModal.close();
-      donateModal.close();
       isOnlineConnected = true;
       world.onlineCropSync = true;
       world.rebuild(payload.mapSeed);
@@ -1506,9 +1496,6 @@ function bootstrap(): void {
     onOpenLeaderboard: () => {
       leaderboardModal.open('thief');
     },
-    onOpenDonate: () => {
-      donateModal.open();
-    },
     onCancelMatchmaking: () => {
       socketClient.cancelMatchmaking();
     },
@@ -1525,7 +1512,6 @@ function bootstrap(): void {
     }
     if (
       guideModal.isOpen() ||
-      donateModal.isOpen() ||
       authOverlay.isOpen() ||
       leaderboardModal.isOpen() ||
       target?.tagName === 'INPUT' ||
@@ -1607,7 +1593,7 @@ function bootstrap(): void {
     leaderboardModal,
     matchSummaryModal,
     pauseMenuModal,
-    donateModal,
+    guideModal,
     apiClient,
     authOverlay,
     getOnlineSession: () => onlineSession,
@@ -1987,7 +1973,7 @@ function bootstrap(): void {
           !authOverlay.isOpen() &&
           !leaderboardModal.isOpen() &&
           !pauseMenuModal.isOpen() &&
-          !donateModal.isOpen()
+          !guideModal.isOpen()
       );
     }
   });
