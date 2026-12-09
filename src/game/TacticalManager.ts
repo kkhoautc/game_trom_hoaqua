@@ -9,6 +9,7 @@ import type {
 } from '../types';
 import type { PlayerRole } from '../network/ApiClient';
 import { ModelLoader, type LoadedCharacterInstance } from './ModelLoader';
+import { PBRTextures } from './PBRTextures';
 import { ProceduralAssets, type HumanoidRig } from './ProceduralAssets';
 import type { WorldBuilder } from './WorldBuilder';
 
@@ -98,15 +99,9 @@ export class TacticalManager {
   private readonly goldenRing: THREE.Mesh;
   private readonly goldenLight: THREE.PointLight;
 
-  // Shared geometries & materials
+  // Shared geometries & volumetric PBR materials
   private readonly cloneBeamGeo: THREE.BufferGeometry;
-  private readonly smokeGeo = new THREE.DodecahedronGeometry(1.45, 1);
-  private readonly smokeMat = new THREE.MeshLambertMaterial({
-    color: 0x3b4859,
-    transparent: true,
-    opacity: 0.62,
-    depthWrite: false,
-  });
+  private readonly smokeSpriteMat: THREE.SpriteMaterial;
 
   // Latest state
   private mapEvent: MapEventState = {
@@ -152,24 +147,54 @@ export class TacticalManager {
     this.rootGroup.name = 'TacticalManagerRoot';
     this.scene.add(this.rootGroup);
     this.cloneBeamGeo = this.createCloneBeamGeo(26, (20 * Math.PI) / 180);
+    this.smokeSpriteMat = new THREE.SpriteMaterial({
+      map: PBRTextures.getSmokePuffTexture(),
+      color: 0xcbd5e1,
+      transparent: true,
+      opacity: 0.58,
+      depthWrite: false,
+    });
 
-    // Build reusable Golden Durian Event Beacon
+    // Build reusable 24k Metallic Gold Spiky Durian Event Beacon (catches UnrealBloom!)
     this.goldenGroup.visible = false;
     this.goldenFruit = new THREE.Mesh(
-      new THREE.IcosahedronGeometry(0.68, 1),
-      new THREE.MeshBasicMaterial({ color: 0xfde047 })
+      ProceduralAssets.getDurianGeometries().fruit,
+      new THREE.MeshStandardMaterial({
+        color: 0xffd700,
+        metalness: 0.92,
+        roughness: 0.16,
+        emissive: 0xffa800,
+        emissiveIntensity: 1.5,
+        envMapIntensity: 1.8,
+      })
     );
-    this.goldenFruit.position.y = 1.25;
+    this.goldenFruit.scale.setScalar(2.05);
+    this.goldenFruit.position.y = 1.32;
+    this.goldenFruit.castShadow = true;
     this.goldenGroup.add(this.goldenFruit);
 
-    const beamGeo = new THREE.CylinderGeometry(0.45, 1.35, 32, 12, 1, true);
-    beamGeo.translate(0, 16, 0);
+    const goldenAura = new THREE.Sprite(
+      new THREE.SpriteMaterial({
+        map: PBRTextures.getSoftGlowTexture(),
+        color: 0xfde047,
+        transparent: true,
+        opacity: 0.72,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+      })
+    );
+    goldenAura.position.y = 1.35;
+    goldenAura.scale.set(4.5, 4.5, 1);
+    this.goldenGroup.add(goldenAura);
+
+    const beamGeo = new THREE.CylinderGeometry(0.45, 1.45, 36, 18, 1, true);
+    beamGeo.translate(0, 18, 0);
     this.goldenBeam = new THREE.Mesh(
       beamGeo,
       new THREE.MeshBasicMaterial({
         color: 0xfbbf24,
         transparent: true,
-        opacity: 0.22,
+        opacity: 0.28,
         blending: THREE.AdditiveBlending,
         depthWrite: false,
         side: THREE.DoubleSide,
@@ -177,11 +202,11 @@ export class TacticalManager {
     );
     this.goldenGroup.add(this.goldenBeam);
 
-    this.goldenRing = ProceduralAssets.createRoleGroundRing(0xfde047, 1.4, 2.0, 0.78);
+    this.goldenRing = ProceduralAssets.createRoleGroundRing(0xfde047, 1.4, 2.05, 0.85);
     this.goldenGroup.add(this.goldenRing);
 
-    this.goldenLight = new THREE.PointLight(0xfde047, 0, 22, 1.5);
-    this.goldenLight.position.set(0, 2.2, 0);
+    this.goldenLight = new THREE.PointLight(0xfde047, 0, 26, 1.45);
+    this.goldenLight.position.set(0, 2.3, 0);
     this.goldenGroup.add(this.goldenLight);
 
     this.rootGroup.add(this.goldenGroup);
@@ -397,17 +422,24 @@ export class TacticalManager {
       if (!this.baits.has(b.id)) {
         const group = new THREE.Group();
         const meat = new THREE.Mesh(
-          new THREE.DodecahedronGeometry(0.32, 0),
-          new THREE.MeshLambertMaterial({ color: 0xb91c1c, emissive: 0x450a0a })
+          new THREE.DodecahedronGeometry(0.32, 1),
+          new THREE.MeshStandardMaterial({
+            color: 0xb91c1c,
+            emissive: 0x5c1111,
+            emissiveIntensity: 0.55,
+            roughness: 0.35,
+          })
         );
         meat.scale.set(1.25, 0.72, 0.95);
         meat.position.y = 0.25;
+        meat.castShadow = true;
         const bone = new THREE.Mesh(
-          new THREE.CylinderGeometry(0.06, 0.06, 0.65, 6),
-          new THREE.MeshLambertMaterial({ color: 0xfef3c7 })
+          new THREE.CylinderGeometry(0.058, 0.058, 0.68, 10),
+          new THREE.MeshStandardMaterial({ color: 0xfef3c7, roughness: 0.55 })
         );
         bone.rotation.z = Math.PI / 2;
         bone.position.y = 0.25;
+        bone.castShadow = true;
         const ring = ProceduralAssets.createRoleGroundRing(0xf97316, 0.55, 0.85, 0.72);
         group.add(meat, bone, ring);
         group.position.set(b.x, 0, b.z);
@@ -428,19 +460,26 @@ export class TacticalManager {
       activeSmokes.add(s.id);
       if (!this.smokes.has(s.id)) {
         const group = new THREE.Group();
+        // 15 soft billowing volumetric smoke cloud sprites
         const offsets = [
-          [0, 1.4, 0, 1.7],
-          [2.2, 1.2, 1.2, 1.45],
-          [-2.1, 1.3, 1.5, 1.5],
-          [1.6, 1.1, -2.0, 1.4],
-          [-1.9, 1.2, -1.7, 1.55],
-          [0.4, 2.5, 0.5, 1.35],
-          [-0.9, 2.3, -0.8, 1.3],
+          [0, 1.8, 0, 5.6],
+          [2.3, 1.4, 1.2, 4.9],
+          [-2.2, 1.5, 1.5, 5.1],
+          [1.8, 1.3, -2.1, 4.8],
+          [-2.0, 1.4, -1.8, 5.2],
+          [0.5, 2.9, 0.6, 4.6],
+          [-1.0, 2.7, -0.9, 4.5],
+          [2.8, 2.0, -0.4, 4.2],
+          [-2.8, 1.9, -0.2, 4.3],
+          [0.1, 1.5, 2.6, 4.4],
+          [-0.2, 1.5, -2.6, 4.4],
+          [1.3, 2.4, 1.9, 4.0],
+          [-1.5, 2.3, -1.7, 4.1],
         ];
         for (const [ox, oy, oz, sc] of offsets) {
-          const puff = new THREE.Mesh(this.smokeGeo, this.smokeMat);
+          const puff = new THREE.Sprite(this.smokeSpriteMat);
           puff.position.set(ox, oy, oz);
-          puff.scale.setScalar(sc);
+          puff.scale.set(sc, sc * 0.85, 1);
           group.add(puff);
         }
         group.position.set(s.x, 0, s.z);
@@ -480,18 +519,27 @@ export class TacticalManager {
       activeTraps.add(t.id);
       if (!this.traps.has(t.id)) {
         const group = new THREE.Group();
-        const jaw = new THREE.Mesh(
-          new THREE.TorusGeometry(0.42, 0.08, 6, 12),
-          new THREE.MeshLambertMaterial({ color: 0x475569 })
-        );
+        const steelMat = new THREE.MeshStandardMaterial({
+          color: 0x64748b,
+          metalness: 0.82,
+          roughness: 0.28,
+        });
+        const jaw = new THREE.Mesh(new THREE.TorusGeometry(0.42, 0.075, 10, 20), steelMat);
         jaw.rotation.x = Math.PI / 2;
         jaw.position.y = 0.08;
+        jaw.castShadow = true;
         const plate = new THREE.Mesh(
-          new THREE.CylinderGeometry(0.24, 0.24, 0.05, 8),
-          new THREE.MeshLambertMaterial({ color: 0x991b1b })
+          new THREE.CylinderGeometry(0.24, 0.24, 0.05, 14),
+          new THREE.MeshStandardMaterial({
+            color: 0xdc2626,
+            metalness: 0.4,
+            roughness: 0.35,
+            emissive: 0xef4444,
+            emissiveIntensity: 1.4,
+          })
         );
         plate.position.y = 0.05;
-        const ring = ProceduralAssets.createRoleGroundRing(0x38bdf8, 0.55, 0.68, 0.58);
+        const ring = ProceduralAssets.createRoleGroundRing(0x38bdf8, 0.55, 0.68, 0.62);
         group.add(jaw, plate, ring);
         group.position.set(t.x, 0, t.z);
         this.rootGroup.add(group);
@@ -559,8 +607,8 @@ export class TacticalManager {
 
     void ModelLoader.loadCharacterInstance(c.modelFile, {
       targetHeight: 1.72,
-      castShadow: false,
-      receiveShadow: false,
+      castShadow: true,
+      receiveShadow: true,
     }).then((inst) => {
       if (!inst || this.clones.get(c.id) !== view) {
         inst?.dispose();

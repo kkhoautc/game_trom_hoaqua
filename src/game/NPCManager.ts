@@ -436,8 +436,8 @@ export class NPCManager {
         const gen = this.spawnGeneration;
         void ModelLoader.loadCharacterInstance(DEFAULT_NPC_MODEL_ENTRY.fileName, {
           targetHeight: isBlue ? 1.78 : 1.72,
-          castShadow: false,
-          receiveShadow: false,
+          castShadow: true,
+          receiveShadow: true,
         }).then((inst) => {
           if (!inst || gen !== this.spawnGeneration) {
             inst?.dispose();
@@ -493,8 +493,8 @@ export class NPCManager {
           void ModelLoader.loadCharacterInstance(DEFAULT_DOG_MODEL_ENTRY.fileName, {
             targetHeight: 0.85,
             rotationY: DEFAULT_DOG_MODEL_ENTRY.rotationY,
-            castShadow: false,
-            receiveShadow: false,
+            castShadow: true,
+            receiveShadow: true,
           }).then((inst) => {
             if (!inst || gen !== this.spawnGeneration) {
               inst?.dispose();

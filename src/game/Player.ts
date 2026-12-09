@@ -123,6 +123,9 @@ export class Player {
 
   private readonly ambientFootLight: THREE.PointLight;
   private readonly flashlight: THREE.SpotLight;
+  private readonly flashlightVolumetricCone: THREE.Mesh;
+  private readonly flashlightVolumetricMat: THREE.MeshBasicMaterial;
+  private readonly muzzleLight: THREE.PointLight;
 
   // Movement, Jump & Stamina configuration
   private readonly walkSpeed = 6.2;
@@ -283,39 +286,71 @@ export class Player {
     this.rig.group.rotation.y = this.characterYaw;
     this.scene.add(this.rig.group);
 
-    // 1. Ultra-weak personal ambient PointLight around player's feet (~4m radius)
-    // Allows barely seeing objects right in your face when flashlight is off, total dark afar.
-    this.ambientFootLight = new THREE.PointLight(0x88a4c4, 1.45, 4.0, 2.0);
-    this.ambientFootLight.position.set(0, 0.85, 0);
+    // 1. Subtle personal ambient fill light around player (~5m radius)
+    this.ambientFootLight = new THREE.PointLight(0x88b0d8, 2.2, 5.2, 1.85);
+    this.ambientFootLight.position.set(0, 1.05, 0);
     this.rig.group.add(this.ambientFootLight);
 
-    // 2. Tactical Flashlight SpotLight toggled with [F]: MAX 76m range, 32° half-cone for BOTH roles!
+    // 2. High-Resolution Tactical Flashlight SpotLight toggled with [F]: 2048x2048 soft shadows, MAX 76m / 32°!
     this.flashlight = new THREE.SpotLight(
-      0xfff4d9,
-      185,
+      0xfff0cc,
+      54,
       this.flashlightRange,
       this.flashlightHalfAngle,
-      0.44,
-      1.05
+      0.68,
+      1.28
     );
     this.flashlight.castShadow = true;
-    this.flashlight.shadow.mapSize.set(512, 512);
-    this.flashlight.shadow.camera.near = 0.6;
+    this.flashlight.shadow.mapSize.set(2048, 2048);
+    this.flashlight.shadow.camera.near = 0.55;
     this.flashlight.shadow.camera.far = 78;
-    this.flashlight.shadow.bias = -0.0008;
-    this.flashlight.shadow.normalBias = 0.035;
+    this.flashlight.shadow.bias = -0.0005;
+    this.flashlight.shadow.normalBias = 0.032;
     this.flashlight.visible = this.isFlashlightOn;
     this.scene.add(this.flashlight);
     this.scene.add(this.flashlight.target);
 
-    // Initialize dust trail pool (MeshLambertMaterial -> fast GPU shader)
-    const dustCount = 16;
-    const dustGeo = new THREE.DodecahedronGeometry(0.14, 0);
-    const dustMat = new THREE.MeshLambertMaterial({
-      color: 0xd9bfa0,
-      flatShading: true,
+    // 2b. Subtle Volumetric Flashlight Mist Shaft (catches the night mist in 3rd-person/OTS without blocking FPS aim!)
+    const volLen = 15;
+    const volRad = volLen * Math.tan(THREE.MathUtils.degToRad(22));
+    const volGeo = new THREE.ConeGeometry(volRad, volLen, 24, 1, true);
+    volGeo.translate(0, -volLen * 0.5, 0);
+    volGeo.rotateX(-Math.PI / 2); // Vertex apex at origin, opens forward along +Z!
+    const vPos = volGeo.getAttribute('position');
+    const vCols = new Float32Array(vPos.count * 3);
+    for (let i = 0; i < vPos.count; i++) {
+      const z = vPos.getZ(i);
+      const t = Math.max(0, Math.min(1, z / volLen));
+      const fade = Math.pow(1 - t, 1.85) * Math.min(1, t * 8.0);
+      vCols[i * 3] = fade;
+      vCols[i * 3 + 1] = fade;
+      vCols[i * 3 + 2] = fade;
+    }
+    volGeo.setAttribute('color', new THREE.BufferAttribute(vCols, 3));
+    this.flashlightVolumetricMat = new THREE.MeshBasicMaterial({
+      vertexColors: true,
+      color: 0xffebc2,
       transparent: true,
-      opacity: 0.72,
+      opacity: 0.055,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+    });
+    this.flashlightVolumetricCone = new THREE.Mesh(volGeo, this.flashlightVolumetricMat);
+    this.scene.add(this.flashlightVolumetricCone);
+
+    // 2c. Dynamic Warm Gunfire Muzzle PointLight (flashes across crops & fences for 45ms per shot!)
+    this.muzzleLight = new THREE.PointLight(0xffb84d, 0, 12, 1.8);
+    this.scene.add(this.muzzleLight);
+
+    // Initialize soft PBR dust trail pool
+    const dustCount = 16;
+    const dustGeo = new THREE.DodecahedronGeometry(0.14, 1);
+    const dustMat = new THREE.MeshStandardMaterial({
+      color: 0xd9c2a3,
+      roughness: 0.92,
+      transparent: true,
+      opacity: 0.65,
     });
     this.dustMesh = new THREE.InstancedMesh(dustGeo, dustMat, dustCount);
     this.dustMesh.castShadow = false;
@@ -521,7 +556,7 @@ export class Player {
     this.flashlightRange = 76;
     this.flashlightHalfAngle = THREE.MathUtils.degToRad(32);
     this.gunMaxCooldown = (155 - Math.max(0, Math.min(5, this.guardUpgrades.gunLevel)) * 11) / 1000;
-    this.flashlight.intensity = 190;
+    this.flashlight.intensity = 58;
     this.flashlight.distance = this.flashlightRange;
     this.flashlight.angle = this.flashlightHalfAngle;
     this.flashlight.shadow.camera.far = 78;
@@ -589,7 +624,8 @@ export class Player {
       this.cameraInitialized = false;
       this.isFlashlightOn = true; // Guard defaults with MAX cyan tactical flashlight ON!
       this.flashlight.color.setHex(0x9ceeff);
-      this.flashlight.intensity = 190;
+      this.flashlightVolumetricMat.color.setHex(0x7dd3fc);
+      this.flashlight.intensity = 58;
       this.flashlight.distance = this.flashlightRange;
       this.flashlight.angle = this.flashlightHalfAngle;
       this.flashlight.shadow.camera.far = 78;
@@ -608,8 +644,9 @@ export class Player {
       // Thief ALSO starts with MAX 76m / 32° warm flashlight!
       this.flashlightRange = 76;
       this.flashlightHalfAngle = THREE.MathUtils.degToRad(32);
-      this.flashlight.color.setHex(0xfff4d9);
-      this.flashlight.intensity = 185;
+      this.flashlight.color.setHex(0xfff0cc);
+      this.flashlightVolumetricMat.color.setHex(0xffebc2);
+      this.flashlight.intensity = 54;
       this.flashlight.distance = 76;
       this.flashlight.angle = this.flashlightHalfAngle;
       this.flashlight.shadow.camera.far = 78;
@@ -913,17 +950,19 @@ export class Player {
       tracer.mesh.visible = true;
     }
 
-    // Muzzle flash burst at barrel (hidden in ultra-close 1st-person center so it never blocks sight)
+    // Muzzle flash burst + dynamic firelight illumination across nearby foliage
+    this.muzzleFlashTimer = 0.048;
+    this.muzzleLight.position.copy(this.shotOrigin);
+    this.muzzleLight.intensity = 22;
     if (!isFirstPerson) {
-      this.muzzleFlashTimer = 0.045;
       this.muzzleFlashMesh.position.copy(this.shotOrigin);
       this.muzzleFlashMesh.rotation.set(
         Math.random() * Math.PI,
         Math.random() * Math.PI,
         Math.random() * Math.PI
       );
-      this.muzzleFlashMesh.scale.set(1.15, 1.15, 1.85);
-      this.muzzleFlashMat.opacity = 0.95;
+      this.muzzleFlashMesh.scale.set(1.25, 1.25, 2.1);
+      this.muzzleFlashMat.opacity = 1.0;
       this.muzzleFlashMesh.visible = true;
     }
 
@@ -993,13 +1032,16 @@ export class Player {
       sp.mesh.scale.multiplyScalar(1 + dt * 5.5);
     }
 
-    // 3. Decay muzzle flash
+    // 3. Decay muzzle flash & dynamic muzzle PointLight
     if (this.muzzleFlashTimer > 0) {
       this.muzzleFlashTimer = Math.max(0, this.muzzleFlashTimer - dt);
       if (this.muzzleFlashTimer <= 0) {
         this.muzzleFlashMesh.visible = false;
+        this.muzzleLight.intensity = 0;
       } else {
-        this.muzzleFlashMat.opacity = (this.muzzleFlashTimer / 0.045) * 0.95;
+        const ratio = this.muzzleFlashTimer / 0.048;
+        this.muzzleFlashMat.opacity = ratio;
+        this.muzzleLight.intensity = ratio * 22;
       }
     }
 
@@ -2038,6 +2080,7 @@ export class Player {
       const fullDist = this.cameraRayDir.length();
       if (fullDist > 0.5) {
         this.cameraRayDir.divideScalar(fullDist);
+        this.cameraRaycaster.camera = this.camera;
         this.cameraRaycaster.set(this.cameraLookTarget, this.cameraRayDir);
         this.cameraRaycaster.near = 0.25;
         this.cameraRaycaster.far = fullDist;
@@ -2079,6 +2122,14 @@ export class Player {
       .addScaledVector(this.flashlightDirection, 12);
     this.flashlight.target.updateMatrixWorld();
     this.flashlight.visible = this.isFlashlightOn;
+
+    // Position soft volumetric mist shaft along beam (hidden in pure 1st-person so aim stays crystal-clear)
+    const isPureFps = this.role === 'guard' && this.currentDistance < 0.72;
+    this.flashlightVolumetricCone.visible = this.isFlashlightOn && !isPureFps;
+    if (this.flashlightVolumetricCone.visible) {
+      this.flashlightVolumetricCone.position.copy(this.flashlightOrigin);
+      this.flashlightVolumetricCone.lookAt(this.flashlight.target.position);
+    }
   }
 
   public getTelemetry(): PlayerTelemetry {

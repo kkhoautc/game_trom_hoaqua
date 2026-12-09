@@ -293,8 +293,8 @@ export class OfflineThiefBotManager {
 
     void ModelLoader.loadCharacterInstance(modelFile, {
       targetHeight: 1.7,
-      castShadow: false,
-      receiveShadow: false,
+      castShadow: true,
+      receiveShadow: true,
     }).then((inst) => {
       if (!inst || !this.bots.includes(bot)) {
         inst?.dispose();

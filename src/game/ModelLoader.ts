@@ -310,40 +310,26 @@ class ModelLoaderService {
 
   private tuneMaterialForNight(
     mat: THREE.Material,
-    preservePbr: boolean
+    _preservePbr: boolean
   ): THREE.Material {
-    const std = mat as THREE.MeshStandardMaterial;
-    if (!preservePbr && std.isMeshStandardMaterial) {
-      // Convert PBR to fast MeshLambertMaterial (fully supports GPU skinning & SpotLights at 70-144 FPS!)
-      const emissive = std.emissive ? std.emissive.clone() : new THREE.Color(0x000000);
-      const emissiveIntensity = Math.min(0.12, std.emissiveIntensity ?? 0);
-      const lambert = new THREE.MeshLambertMaterial({
-        name: std.name,
-        color: std.color ? std.color.clone() : new THREE.Color(0xffffff),
-        map: std.map ?? null,
-        emissive,
-        emissiveIntensity,
-        transparent: std.transparent,
-        opacity: std.opacity,
-        alphaTest: std.alphaTest,
-        side: std.side,
-        vertexColors: std.vertexColors,
-        fog: true,
-      });
-      return lambert;
-    }
-
-    // Preview mode or non-standard material: clamp excessive metalness/emissive for balanced lighting
+    // Preserve full PBR MeshStandardMaterial in BOTH in-game & Lobby for crisp specular,
+    // moonlight rim reflections, normal maps & Night-Sky IBL depth!
     const cloned = mat.clone();
     const m = cloned as THREE.MeshStandardMaterial;
-    if (typeof m.metalness === 'number') {
-      m.metalness = Math.min(0.18, m.metalness);
-    }
-    if (typeof m.roughness === 'number') {
-      m.roughness = Math.max(0.55, m.roughness);
-    }
-    if (typeof m.emissiveIntensity === 'number') {
-      m.emissiveIntensity = Math.min(0.15, m.emissiveIntensity);
+    if (m.isMeshStandardMaterial) {
+      if (m.map) {
+        m.map.anisotropy = 8;
+      }
+      if (typeof m.metalness === 'number') {
+        m.metalness = Math.min(0.65, Math.max(0.04, m.metalness));
+      }
+      if (typeof m.roughness === 'number') {
+        m.roughness = Math.min(0.88, Math.max(0.28, m.roughness));
+      }
+      m.envMapIntensity = 1.15;
+      if (typeof m.emissiveIntensity === 'number') {
+        m.emissiveIntensity = Math.min(0.22, m.emissiveIntensity);
+      }
     }
     return cloned;
   }
@@ -425,9 +411,9 @@ class ModelLoaderService {
     const normalizedScale = targetHeight / asset.rawHeight;
     const groundOffsetY = -asset.rawMinY * normalizedScale;
 
-    const castShadow = options.castShadow ?? false;
-    const receiveShadow = options.receiveShadow ?? false;
-    const preservePbr = options.preservePbrMaterials ?? false;
+    const castShadow = options.castShadow ?? true;
+    const receiveShadow = options.receiveShadow ?? true;
+    const preservePbr = options.preservePbrMaterials ?? true;
 
     let rightHandBone: THREE.Object3D | null = null;
     let headBone: THREE.Object3D | null = null;

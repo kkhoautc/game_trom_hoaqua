@@ -376,8 +376,8 @@ export class RemotePlayerManager {
     // Load exact synced .gltf character model (SkeletonUtils.clone cached!) with procedural fallback
     void ModelLoader.loadCharacterInstance(desiredModel, {
       targetHeight: 1.72,
-      castShadow: false,
-      receiveShadow: false,
+      castShadow: true,
+      receiveShadow: true,
     }).then((inst) => {
       if (!inst || this.remotes.get(serialized.socketId) !== agent) {
         inst?.dispose();

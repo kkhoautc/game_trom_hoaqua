@@ -1,4 +1,5 @@
 import type { AudioSynth } from '../game/AudioSynth';
+import type { GraphicsQualityMode } from '../game/Engine';
 
 export interface PauseMenuCallbacks {
   onOpenChange?: (isOpen: boolean) => void;
@@ -7,6 +8,8 @@ export interface PauseMenuCallbacks {
   onOpenGuide?: () => void;
   onOpenLeaderboard?: () => void;
   onToggleTouchControls?: () => boolean;
+  getGraphicsQuality?: () => GraphicsQualityMode;
+  onToggleGraphicsQuality?: () => GraphicsQualityMode;
 }
 
 /**
@@ -77,6 +80,8 @@ export class PauseMenuModal {
   private render(): void {
     const muted = this.audio.isMuted();
     const vol = muted ? 0 : this.audio.getVolume();
+    const quality: GraphicsQualityMode = this.callbacks.getGraphicsQuality?.() ?? 'ultra';
+    const isUltra = quality === 'ultra';
 
     this.overlay.innerHTML = `
       <div class="w-full max-w-md rounded-3xl bg-[#0e1324] border-2 border-white/18 shadow-[0_24px_100px_rgba(0,0,0,0.95)] p-5 sm:p-6 text-white">
@@ -137,6 +142,29 @@ export class PauseMenuModal {
               class="w-full accent-amber-400 cursor-pointer h-2 rounded-lg bg-white/15"
             />
           </div>
+        </div>
+
+        <!-- Graphics Quality Card -->
+        <div class="mt-3 rounded-2xl bg-black/45 border border-white/12 p-3.5 flex items-center justify-between gap-2">
+          <div>
+            <div class="text-xs font-extrabold uppercase tracking-wider text-amber-200">
+              ✨ Chất Lượng Đồ Họa 3D
+            </div>
+            <div class="text-[11px] text-white/55 mt-0.5">
+              ${isUltra ? 'HDR Bloom, Retina 2x, Bóng mềm 2048px, Ánh trăng & Đom đóm' : 'Chế độ nhẹ (Tắt Bloom & giảm bóng cho máy yếu)'}
+            </div>
+          </div>
+          <button
+            type="button"
+            id="pause-graphics-toggle-btn"
+            class="px-3 py-1.5 rounded-xl border text-xs font-extrabold cursor-pointer transition shrink-0 ${
+              isUltra
+                ? 'bg-amber-400/22 hover:bg-amber-400/35 border-amber-300/55 text-amber-200'
+                : 'bg-sky-500/20 hover:bg-sky-500/35 border-sky-400/50 text-sky-200'
+            }"
+          >
+            ${isUltra ? '✨ Cực Nét (ULTRA)' : '⚡ Tiêu Chuẩn'}
+          </button>
         </div>
 
         <!-- Utility Shortcuts Row (moved cleanly into ESC Menu so HUD stays uncluttered!) -->
@@ -226,6 +254,11 @@ export class PauseMenuModal {
       if (!this.audio.isMuted()) {
         this.audio.playFlashlightClick(true);
       }
+    });
+
+    this.overlay.querySelector('#pause-graphics-toggle-btn')?.addEventListener('click', () => {
+      this.callbacks.onToggleGraphicsQuality?.();
+      this.render();
     });
 
     this.overlay.querySelector('#pause-guide-btn')?.addEventListener('click', () => {
