@@ -465,17 +465,6 @@ function bootstrap(): void {
       );
       return nowOn;
     },
-    getGraphicsQuality: () => engine.getGraphicsQuality(),
-    onToggleGraphicsQuality: () => {
-      const next = engine.toggleGraphicsQuality();
-      hud.pushToast(
-        next === 'ultra'
-          ? '✨ Đã bật Đồ họa Cực Nét (ULTRA: HDR Bloom, Retina 2x, Bóng 2048px)'
-          : '⚡ Đã chuyển Đồ họa Tiêu Chuẩn (Tối ưu cho máy yếu)',
-        'info'
-      );
-      return next;
-    },
     onExitMatch: () => {
       exitMatchToLobby('Đã thoát trận về sảnh chờ.');
     },
@@ -1635,7 +1624,7 @@ function bootstrap(): void {
       return;
     }
 
-    const cullRadius = Math.max(118, player.flashlightRange + 46);
+    const cullRadius = Math.max(66, player.flashlightRange + 26);
     world.update(dt, elapsed, player.position, cullRadius);
     player.update(dt);
 

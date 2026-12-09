@@ -341,8 +341,8 @@ export class OnlineBotManager {
       void ModelLoader.loadCharacterInstance(DEFAULT_NPC_MODEL_ENTRY.fileName, {
         targetHeight: isBlue ? 1.78 : 1.72,
         rotationY: DEFAULT_NPC_MODEL_ENTRY.rotationY,
-        castShadow: true,
-        receiveShadow: true,
+        castShadow: false,
+        receiveShadow: false,
       }).then((inst) => {
         if (!inst || this.guardBots.get(data.id) !== view) {
           inst?.dispose();
@@ -382,8 +382,8 @@ export class OnlineBotManager {
       void ModelLoader.loadCharacterInstance(DEFAULT_DOG_MODEL_ENTRY.fileName, {
         targetHeight: 0.85,
         rotationY: DEFAULT_DOG_MODEL_ENTRY.rotationY,
-        castShadow: true,
-        receiveShadow: true,
+        castShadow: false,
+        receiveShadow: false,
       }).then((inst) => {
         if (!inst || this.wolfBots.get(data.id) !== view) {
           inst?.dispose();
@@ -484,8 +484,8 @@ export class OnlineBotManager {
 
     void ModelLoader.loadCharacterInstance(data.modelFile, {
       targetHeight: 1.7,
-      castShadow: true,
-      receiveShadow: true,
+      castShadow: false,
+      receiveShadow: false,
     }).then((inst) => {
       if (!inst || this.thiefBots.get(data.id) !== view) {
         inst?.dispose();

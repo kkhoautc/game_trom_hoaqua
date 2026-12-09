@@ -209,8 +209,8 @@ export class PlayerDogManager {
       void ModelLoader.loadCharacterInstance(DEFAULT_DOG_MODEL_ENTRY.fileName, {
         targetHeight: 0.85,
         rotationY: DEFAULT_DOG_MODEL_ENTRY.rotationY,
-        castShadow: true,
-        receiveShadow: true,
+        castShadow: false,
+        receiveShadow: false,
       }).then((inst) => {
         if (!inst || this.localDog !== createdDog) {
           inst?.dispose();
@@ -348,8 +348,8 @@ export class PlayerDogManager {
       void ModelLoader.loadCharacterInstance(DEFAULT_DOG_MODEL_ENTRY.fileName, {
         targetHeight: 0.85,
         rotationY: DEFAULT_DOG_MODEL_ENTRY.rotationY,
-        castShadow: true,
-        receiveShadow: true,
+        castShadow: false,
+        receiveShadow: false,
       }).then((inst) => {
         if (!inst || this.remoteDogs.get(ownerSocketId) !== remoteDog) {
           inst?.dispose();

@@ -8,12 +8,7 @@ import type {
   HidingBush,
   ZoneDefinition,
 } from '../types';
-import {
-  ProceduralAssets,
-  type BuyerNPCObject,
-  type CrossroadsLanternObject,
-} from './ProceduralAssets';
-import { PBRTextures } from './PBRTextures';
+import { ProceduralAssets, type BuyerNPCObject } from './ProceduralAssets';
 import { SeededRandom } from './SeededRandom';
 
 interface FenceGap {
@@ -51,9 +46,7 @@ export class WorldBuilder {
 
   public buyerNPC!: BuyerNPCObject;
   private buyerPadMesh: THREE.Mesh | null = null;
-  private buyerSafeRingMesh: THREE.Mesh | null = null;
   private buyerVisible = true;
-  private readonly crossroadsLanterns: CrossroadsLanternObject[] = [];
 
   // 4x4 Spatial Sector Chunks (16 groups) for instant distance culling beyond 44m fog!
   private readonly sectorChunks: Array<{
@@ -72,9 +65,9 @@ export class WorldBuilder {
   private readonly tempQuat = new THREE.Quaternion();
   private readonly tempScale = new THREE.Vector3();
 
-  // Subtle glowing 3D ground ring highlighting targeted crop
+  // Subtle 3D ground ring highlighting targeted crop (MeshLambertMaterial)
   private readonly targetRingMesh: THREE.Mesh;
-  private readonly targetRingMat: THREE.MeshStandardMaterial;
+  private readonly targetRingMat: THREE.MeshLambertMaterial;
   private highlightedCrop: CropNode | null = null;
   private highlightActive = false;
 
@@ -190,18 +183,17 @@ export class WorldBuilder {
       },
     };
 
-    this.targetRingMat = new THREE.MeshStandardMaterial({
+    this.targetRingMat = new THREE.MeshLambertMaterial({
       color: 0xffe066,
       emissive: 0xffe066,
-      emissiveIntensity: 1.8,
-      roughness: 0.25,
+      emissiveIntensity: 0.45,
       transparent: true,
-      opacity: 0.85,
+      opacity: 0.78,
       side: THREE.DoubleSide,
       depthWrite: false,
     });
     this.targetRingMesh = new THREE.Mesh(
-      new THREE.RingGeometry(0.68, 0.94, 32),
+      new THREE.RingGeometry(0.68, 0.92, 24),
       this.targetRingMat
     );
     this.targetRingMesh.rotation.x = -Math.PI / 2;
@@ -233,7 +225,6 @@ export class WorldBuilder {
     this.buildLargeHidingBushes();
     this.buildAllInterwovenCrops();
     this.buildDenseWildBushesAndProps();
-    this.buildCrossroadsLanternsAndRocks();
     this.setBuyerVisible(this.buyerVisible);
 
     if (!this.isBuilt) {
@@ -269,7 +260,6 @@ export class WorldBuilder {
     }
 
     this.hidingBushes.length = 0;
-    this.crossroadsLanterns.length = 0;
     this.crops.length = 0;
     this.circleColliders.length = 0;
     this.boxColliders.length = 0;
@@ -383,18 +373,12 @@ export class WorldBuilder {
   }
 
   private buildTerrain(): void {
-    // 1. Rich Dewy Countryside Night Grass Floor (PBR map + normalMap + roughnessMap!)
-    const grassTex = PBRTextures.getGrassPBR(52);
+    // Dark wild countryside grass floor spanning well past the 4x4 map perimeter (±78m)
     const baseGround = new THREE.Mesh(
-      new THREE.PlaneGeometry(340, 340, 1, 1),
-      new THREE.MeshStandardMaterial({
-        map: grassTex.map,
-        normalMap: grassTex.normalMap,
-        normalScale: new THREE.Vector2(0.62, 0.62),
-        roughnessMap: grassTex.roughnessMap,
-        roughness: 0.96,
-        metalness: 0.0,
-        envMapIntensity: 0.42,
+      new THREE.PlaneGeometry(300, 300, 1, 1),
+      new THREE.MeshLambertMaterial({
+        color: 0x354d28,
+        flatShading: true,
       })
     );
     baseGround.rotation.x = -Math.PI / 2;
@@ -402,68 +386,17 @@ export class WorldBuilder {
     baseGround.receiveShadow = true;
     this.worldGroup.add(baseGround);
 
-    // 2. Worn Packed Rural Dirt Lanes running between the 4x4 farm sectors (corridors at ±38m & 0m)
-    const dirtTexV = PBRTextures.getDirtPathPBR(1, 28);
-    const dirtMatV = new THREE.MeshStandardMaterial({
-      map: dirtTexV.map,
-      normalMap: dirtTexV.normalMap,
-      normalScale: new THREE.Vector2(0.68, 0.68),
-      roughnessMap: dirtTexV.roughnessMap,
-      roughness: 0.96,
-      metalness: 0.0,
-      envMapIntensity: 0.36,
-    });
-    const laneCoords = [-38, 0, 38];
-    for (const c of laneCoords) {
-      // North-South dirt avenue
-      const nsPath = new THREE.Mesh(new THREE.PlaneGeometry(4.4, 152), dirtMatV);
-      nsPath.rotation.x = -Math.PI / 2;
-      nsPath.position.set(c, 0.008, 0);
-      nsPath.receiveShadow = true;
-      this.worldGroup.add(nsPath);
+    const patchColorByType: Record<CropType, number> = {
+      corn: 0x5c4128,
+      sugarcane: 0x453f2b,
+      durian: 0x354f25,
+    };
 
-      // East-West dirt avenue
-      const ewPath = new THREE.Mesh(new THREE.PlaneGeometry(4.4, 152), dirtMatV);
-      ewPath.rotation.x = -Math.PI / 2;
-      ewPath.rotation.z = Math.PI / 2;
-      ewPath.position.set(0, 0.01, c);
-      ewPath.receiveShadow = true;
-      this.worldGroup.add(ewPath);
-    }
-
-    // 3. Dedicated Furrowed / Mulched / Mossy PBR Soil per Crop Type (matte organic earth, zero plastic shine!)
-    const cornSoil = PBRTextures.getCornSoilPBR(9);
-    const caneSoil = PBRTextures.getSugarcaneSoilPBR(9);
-    const durSoil = PBRTextures.getDurianSoilPBR(8);
-
-    const soilMats: Record<CropType, THREE.MeshStandardMaterial> = {
-      corn: new THREE.MeshStandardMaterial({
-        map: cornSoil.map,
-        normalMap: cornSoil.normalMap,
-        normalScale: new THREE.Vector2(0.75, 0.75),
-        roughnessMap: cornSoil.roughnessMap,
-        roughness: 0.96,
-        metalness: 0.0,
-        envMapIntensity: 0.34,
-      }),
-      sugarcane: new THREE.MeshStandardMaterial({
-        map: caneSoil.map,
-        normalMap: caneSoil.normalMap,
-        normalScale: new THREE.Vector2(0.7, 0.7),
-        roughnessMap: caneSoil.roughnessMap,
-        roughness: 0.94,
-        metalness: 0.0,
-        envMapIntensity: 0.42,
-      }),
-      durian: new THREE.MeshStandardMaterial({
-        map: durSoil.map,
-        normalMap: durSoil.normalMap,
-        normalScale: new THREE.Vector2(0.68, 0.68),
-        roughnessMap: durSoil.roughnessMap,
-        roughness: 0.95,
-        metalness: 0.0,
-        envMapIntensity: 0.4,
-      }),
+    // Share 1 Lambert material per crop soil type instead of 16 separate materials!
+    const soilMats: Record<CropType, THREE.MeshLambertMaterial> = {
+      corn: new THREE.MeshLambertMaterial({ color: patchColorByType.corn, flatShading: true }),
+      sugarcane: new THREE.MeshLambertMaterial({ color: patchColorByType.sugarcane, flatShading: true }),
+      durian: new THREE.MeshLambertMaterial({ color: patchColorByType.durian, flatShading: true }),
     };
 
     for (let i = 0; i < this.fieldPatches.length; i++) {
@@ -475,37 +408,25 @@ export class WorldBuilder {
 
       const patchMesh = new THREE.Mesh(new THREE.PlaneGeometry(w, d), soilMats[p.type]);
       patchMesh.rotation.x = -Math.PI / 2;
-      patchMesh.position.set(cx, 0.016, cz);
+      patchMesh.position.set(cx, 0.015, cz);
       patchMesh.receiveShadow = true;
       this.sectorChunks[i].group.add(patchMesh);
     }
 
-    // 4. Hand-Laid Flagstone Sanctuary Pad + Subtle Glowing Emerald Safe Ring beneath Buyer NPC
-    const cobble = PBRTextures.getCobblePadPBR(3);
+    // Subtle packed dirt pad right beneath the Buyer NPC (hidden when local player is Guard!)
     const buyerPad = new THREE.Mesh(
-      new THREE.CircleGeometry(4.1, 32),
-      new THREE.MeshStandardMaterial({
-        map: cobble.map,
-        normalMap: cobble.normalMap,
-        normalScale: new THREE.Vector2(1.1, 1.1),
-        roughnessMap: cobble.roughnessMap,
-        roughness: 0.85,
-        metalness: 0.04,
-        envMapIntensity: 0.95,
+      new THREE.CircleGeometry(3.6, 16),
+      new THREE.MeshLambertMaterial({
+        color: 0x6b563c,
+        flatShading: true,
       })
     );
     buyerPad.rotation.x = -Math.PI / 2;
-    buyerPad.position.set(this.safeZoneCenter.x, 0.026, this.safeZoneCenter.z);
+    buyerPad.position.set(this.safeZoneCenter.x, 0.024, this.safeZoneCenter.z);
     buyerPad.receiveShadow = true;
     buyerPad.visible = this.buyerVisible;
     this.buyerPadMesh = buyerPad;
     this.worldGroup.add(buyerPad);
-
-    const safeRing = ProceduralAssets.createRoleGroundRing(0x34d399, 6.95, 7.25, 0.34);
-    safeRing.position.set(this.safeZoneCenter.x, 0.032, this.safeZoneCenter.z);
-    safeRing.visible = this.buyerVisible;
-    this.buyerSafeRingMesh = safeRing;
-    this.worldGroup.add(safeRing);
   }
 
   /**
@@ -519,9 +440,6 @@ export class WorldBuilder {
     }
     if (this.buyerPadMesh) {
       this.buyerPadMesh.visible = visible;
-    }
-    if (this.buyerSafeRingMesh) {
-      this.buyerSafeRingMesh.visible = visible;
     }
   }
 
@@ -655,7 +573,7 @@ export class WorldBuilder {
       addFenceRun('z', p.minZ, p.maxZ, p.maxX, [{ center: midZ, halfWidth: 3.0 }], 'fence');
     }
 
-    const woodMat = ProceduralAssets.getWoodMaterial();
+    const vMat = ProceduralAssets.getVertexColorMaterial();
     const fenceSegBySector: THREE.Matrix4[][] = Array.from({ length: 16 }, () => []);
     const fencePostBySector: THREE.Matrix4[][] = Array.from({ length: 16 }, () => []);
     const tmpP = new THREE.Vector3();
@@ -674,7 +592,7 @@ export class WorldBuilder {
     for (let s = 0; s < 16; s++) {
       const segs = fenceSegBySector[s];
       if (segs.length > 0) {
-        const mesh = new THREE.InstancedMesh(fenceSegGeo, woodMat, segs.length);
+        const mesh = new THREE.InstancedMesh(fenceSegGeo, vMat, segs.length);
         mesh.castShadow = true;
         mesh.receiveShadow = true;
         segs.forEach((m, i) => mesh.setMatrixAt(i, m));
@@ -683,8 +601,8 @@ export class WorldBuilder {
       }
       const posts = fencePostBySector[s];
       if (posts.length > 0) {
-        const mesh = new THREE.InstancedMesh(fencePostGeo, woodMat, posts.length);
-        mesh.castShadow = true;
+        const mesh = new THREE.InstancedMesh(fencePostGeo, vMat, posts.length);
+        mesh.castShadow = false;
         mesh.receiveShadow = true;
         posts.forEach((m, i) => mesh.setMatrixAt(i, m));
         mesh.instanceMatrix.needsUpdate = true;
@@ -698,7 +616,7 @@ export class WorldBuilder {
   //     Conceals player from Guard NPCs, but Guard Dogs STILL sniff you out!
   // =========================================================================
   private buildLargeHidingBushes(): void {
-    const windMat = ProceduralAssets.getFoliageWindMaterial();
+    const vMat = ProceduralAssets.getVertexColorMaterial();
     const pos = new THREE.Vector3();
     const quat = new THREE.Quaternion();
     const scale = new THREE.Vector3();
@@ -746,7 +664,7 @@ export class WorldBuilder {
     for (let s = 0; s < 16; s++) {
       const list = hideBySector[s];
       if (list.length === 0) continue;
-      const hideMesh = new THREE.InstancedMesh(hideGeo, windMat, list.length);
+      const hideMesh = new THREE.InstancedMesh(hideGeo, vMat, list.length);
       hideMesh.castShadow = true;
       hideMesh.receiveShadow = true;
       list.forEach((m, i) => hideMesh.setMatrixAt(i, m));
@@ -760,8 +678,6 @@ export class WorldBuilder {
   // =========================================================================
   private buildAllInterwovenCrops(): void {
     const vMat = ProceduralAssets.getVertexColorMaterial();
-    const windMat = ProceduralAssets.getFoliageWindMaterial();
-    const fruitMat = ProceduralAssets.getFruitMaterial();
 
     const cornSet = ProceduralAssets.getCornGeometries();
     const caneSet = ProceduralAssets.getSugarcaneGeometries();
@@ -832,8 +748,8 @@ export class WorldBuilder {
         }
 
         if (stalkMats.length > 0) {
-          const stalkMesh = new THREE.InstancedMesh(cornSet.staticBody, windMat, stalkMats.length);
-          stalkMesh.castShadow = true;
+          const stalkMesh = new THREE.InstancedMesh(cornSet.staticBody, vMat, stalkMats.length);
+          stalkMesh.castShadow = false;
           stalkMesh.receiveShadow = true;
           stalkMats.forEach((m, i) => stalkMesh.setMatrixAt(i, m));
           stalkMesh.instanceMatrix.needsUpdate = true;
@@ -841,8 +757,8 @@ export class WorldBuilder {
         }
 
         if (cobMats.length > 0) {
-          const cobMesh = new THREE.InstancedMesh(cornSet.cob, fruitMat, cobMats.length);
-          cobMesh.castShadow = true;
+          const cobMesh = new THREE.InstancedMesh(cornSet.cob, vMat, cobMats.length);
+          cobMesh.castShadow = false;
           cobMesh.receiveShadow = true;
           cobMats.forEach((m, i) => cobMesh.setMatrixAt(i, m));
           cobMesh.instanceMatrix.needsUpdate = true;
@@ -905,14 +821,14 @@ export class WorldBuilder {
 
         if (caneMats.length > 0) {
           const stumpMesh = new THREE.InstancedMesh(caneSet.stumps, vMat, caneMats.length);
-          stumpMesh.castShadow = true;
+          stumpMesh.castShadow = false;
           stumpMesh.receiveShadow = true;
           caneMats.forEach((m, i) => stumpMesh.setMatrixAt(i, m));
           stumpMesh.instanceMatrix.needsUpdate = true;
           chunk.group.add(stumpMesh);
 
-          const upperMesh = new THREE.InstancedMesh(caneSet.upperHarvestable, windMat, caneMats.length);
-          upperMesh.castShadow = true;
+          const upperMesh = new THREE.InstancedMesh(caneSet.upperHarvestable, vMat, caneMats.length);
+          upperMesh.castShadow = false;
           upperMesh.receiveShadow = true;
           caneMats.forEach((m, i) => upperMesh.setMatrixAt(i, m));
           upperMesh.instanceMatrix.needsUpdate = true;
@@ -1011,8 +927,8 @@ export class WorldBuilder {
         }
 
         if (fruitMats.length > 0) {
-          const fruitMesh = new THREE.InstancedMesh(durSet.fruit, fruitMat, fruitMats.length);
-          fruitMesh.castShadow = true;
+          const fruitMesh = new THREE.InstancedMesh(durSet.fruit, vMat, fruitMats.length);
+          fruitMesh.castShadow = false;
           fruitMesh.receiveShadow = true;
           fruitMats.forEach((m, i) => fruitMesh.setMatrixAt(i, m));
           fruitMesh.instanceMatrix.needsUpdate = true;
@@ -1049,7 +965,7 @@ export class WorldBuilder {
   // 5. DENSE WILD BUSHES BLANKETING BORDERS & CORRIDORS (1 InstancedMesh!)
   // =========================================================================
   private buildDenseWildBushesAndProps(): void {
-    const windMat = ProceduralAssets.getFoliageWindMaterial();
+    const vMat = ProceduralAssets.getVertexColorMaterial();
     const bushMatrices: THREE.Matrix4[] = [];
 
     const pos = new THREE.Vector3();
@@ -1125,8 +1041,8 @@ export class WorldBuilder {
     for (let s = 0; s < 16; s++) {
       const list = bushBySector[s];
       if (list.length === 0) continue;
-      const bushMesh = new THREE.InstancedMesh(bushGeo, windMat, list.length);
-      bushMesh.castShadow = true;
+      const bushMesh = new THREE.InstancedMesh(bushGeo, vMat, list.length);
+      bushMesh.castShadow = false;
       bushMesh.receiveShadow = true;
       list.forEach((m, i) => bushMesh.setMatrixAt(i, m));
       bushMesh.instanceMatrix.needsUpdate = true;
@@ -1149,7 +1065,7 @@ export class WorldBuilder {
     for (let s = 0; s < 16; s++) {
       const list = grassBySector[s];
       if (list.length === 0) continue;
-      const grassMesh = new THREE.InstancedMesh(grassGeo, windMat, list.length);
+      const grassMesh = new THREE.InstancedMesh(grassGeo, vMat, list.length);
       grassMesh.castShadow = false;
       grassMesh.receiveShadow = true;
       list.forEach((gm, i) => grassMesh.setMatrixAt(i, gm));
@@ -1159,95 +1075,19 @@ export class WorldBuilder {
   }
 
   // =========================================================================
-  // 5b. ATMOSPHERIC CROSSROADS WATCH-POST LANTERNS + MOSSY COUNTRYSIDE BOULDERS
-  //     Uses an isolated SeededRandom so deterministic crop/bush sync is untouched!
-  // =========================================================================
-  private buildCrossroadsLanternsAndRocks(): void {
-    // 5 Warm Amber Lantern Posts framing the key crossroads (Warm Amber vs Cool Moonlit Blue!)
-    const lanternSpots = [
-      { x: 2.6, z: 2.6, rotY: -Math.PI * 0.75 },
-      { x: -35.4, z: -35.4, rotY: Math.PI * 0.25 },
-      { x: 35.4, z: -35.4, rotY: Math.PI * 0.75 },
-      { x: -35.4, z: 35.4, rotY: -Math.PI * 0.25 },
-      { x: 35.4, z: 35.4, rotY: -Math.PI * 0.75 },
-    ];
-
-    lanternSpots.forEach((spot, idx) => {
-      if (Math.hypot(spot.x - this.safeZoneCenter.x, spot.z - this.safeZoneCenter.z) < 6.5) {
-        return;
-      }
-      const lantern = ProceduralAssets.createCrossroadsLanternPost(idx * 1.37);
-      lantern.group.position.set(spot.x, 0, spot.z);
-      lantern.group.rotation.y = spot.rotY;
-      this.worldGroup.add(lantern.group);
-      this.crossroadsLanterns.push(lantern);
-    });
-
-    // Sculpted Mossy Countryside Boulders scattered around hedgerows & field borders
-    const decorRng = new SeededRandom((this.currentMapSeed ^ 0x5f3759df) >>> 0);
-    const rockBySector: THREE.Matrix4[][] = Array.from({ length: 16 }, () => []);
-    const pos = new THREE.Vector3();
-    const quat = new THREE.Quaternion();
-    const scale = new THREE.Vector3();
-
-    for (let i = 0; i < 110; i++) {
-      const rx = (decorRng.next() - 0.5) * 150;
-      const rz = (decorRng.next() - 0.5) * 150;
-      if (Math.hypot(rx - this.safeZoneCenter.x, rz - this.safeZoneCenter.z) < 4.8) continue;
-      // Keep roads clear
-      if (Math.abs(rx) < 2.4 || Math.abs(Math.abs(rx) - 38) < 2.4) continue;
-      if (Math.abs(rz) < 2.4 || Math.abs(Math.abs(rz) - 38) < 2.4) continue;
-
-      const s = 0.45 + decorRng.next() * 0.85;
-      pos.set(rx, -0.04, rz);
-      quat.setFromEuler(new THREE.Euler(0, decorRng.next() * Math.PI * 2, 0));
-      scale.set(s * (0.9 + decorRng.next() * 0.35), s * (0.7 + decorRng.next() * 0.45), s);
-      rockBySector[this.getSectorIndex(rx, rz)].push(new THREE.Matrix4().compose(pos, quat, scale));
-    }
-
-    const rockGeo = ProceduralAssets.getRockGeometry();
-    const rockMat = ProceduralAssets.getVertexColorMaterial();
-    for (let s = 0; s < 16; s++) {
-      const list = rockBySector[s];
-      if (list.length === 0) continue;
-      const rockMesh = new THREE.InstancedMesh(rockGeo, rockMat, list.length);
-      rockMesh.castShadow = true;
-      rockMesh.receiveShadow = true;
-      list.forEach((rm, i) => rockMesh.setMatrixAt(i, rm));
-      rockMesh.instanceMatrix.needsUpdate = true;
-      this.sectorChunks[s].group.add(rockMesh);
-    }
-  }
-
-  // =========================================================================
   // RUNTIME QUERIES, 20s CROP RESPAWN, TARGET RING, LOS & COLLISION
   // =========================================================================
 
-  public update(dt: number, elapsed: number, focusPos?: THREE.Vector3, cullRadius = 115): void {
-    // 0. Generous spatial sector visibility (keeps moonlit horizon lush with zero pop-in!)
+  public update(dt: number, elapsed: number, focusPos?: THREE.Vector3, cullRadius = 66): void {
+    // 0. Fast 4x4 spatial distance culling (hides sectors strictly beyond night fog!)
     if (focusPos) {
-      const effectiveRadius = Math.max(115, cullRadius);
-      const cullDistSq = effectiveRadius * effectiveRadius;
+      const cullDistSq = cullRadius * cullRadius;
       for (let i = 0; i < this.sectorChunks.length; i++) {
         const ch = this.sectorChunks[i];
         const dx = ch.cx - focusPos.x;
         const dz = ch.cz - focusPos.z;
         ch.group.visible = dx * dx + dz * dz <= cullDistSq;
       }
-    }
-
-    // 0b. Organic warm flame flicker on Crossroads Watch-Post Lanterns & Buyer Lantern
-    for (let i = 0; i < this.crossroadsLanterns.length; i++) {
-      const lan = this.crossroadsLanterns[i];
-      const wave =
-        Math.sin(elapsed * 4.3 + lan.phase) * 0.5 +
-        Math.sin(elapsed * 9.7 + lan.phase * 2.1) * 0.25;
-      lan.light.intensity = 12.5 + wave * 1.8;
-      const s = 2.15 + wave * 0.12;
-      lan.halo.scale.set(s, s, 1);
-    }
-    if (this.buyerNPC?.lanternLight && this.buyerVisible) {
-      this.buyerNPC.lanternLight.intensity = 12.5 + Math.sin(elapsed * 5.2) * 1.6;
     }
 
     // 1. Update 20-second crop respawn countdowns
